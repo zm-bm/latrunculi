@@ -76,9 +76,7 @@ ctest --preset debug
 ## Documentation
 
 - [Architecture](docs/architecture.md)
-- [OpenBench testing](docs/engine-development.md#test-strength)
 - [Development manual](docs/engine-development.md)
-- [Development scripts](docs/scripts.md)
 - [Evaluation tuning](docs/scripts.md#tune)
 - [Roadmap](docs/roadmap.md)
 - [1.2.0 release notes](docs/releases/1.2.0.md)

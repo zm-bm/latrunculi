@@ -12,10 +12,7 @@ import unittest
 
 BIN = Path(__file__).resolve().parents[2] / "bin"
 ENTRIES = {
-    ("benchmark",): "tools.benchmark",
     ("tune",): "tools.tuning.tune",
-    ("openbench",): "tools.openbench",
-    ("openbench", "prepare"): "tools.openbench",
 }
 INTERPRETER = '''
 import json
@@ -78,9 +75,11 @@ class LauncherTests(unittest.TestCase):
             package.mkdir(parents=True, exist_ok=True)
             (package / "__init__.py").write_text("")
         (self.work / "tools/__init__.py").write_text('raise RuntimeError("wrong checkout")\n')
-        (self.tools / "benchmark.py").write_text(
+        (self.tools / "tuning").mkdir()
+        (self.tools / "tuning/__init__.py").write_text("")
+        (self.tools / "tuning/tune.py").write_text(
             'import json, os, sys\nprint(json.dumps([os.getcwd(), sys.argv[1:]]))\n')
-        result = subprocess.run([str(self.bin / "benchmark"), "relative/input", "two words"],
+        result = subprocess.run([str(self.bin / "tune"), "relative/input", "two words"],
                                 cwd=self.work, env={**os.environ, "PYTHONPATH": str(self.work)},
                                 capture_output=True, text=True, check=True, timeout=10)
         self.assertEqual(json.loads(result.stdout), [str(self.work), ["relative/input", "two words"]])

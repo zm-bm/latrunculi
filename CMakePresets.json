@@ -21,8 +21,7 @@
       "description": "Debug build with tests enabled",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "BUILD_TESTING": "ON",
-        "LATRUNCULI_BUILD_BENCHMARK": "OFF"
+        "BUILD_TESTING": "ON"
       }
     },
     {
@@ -56,17 +55,16 @@
       "name": "release-dev",
       "inherits": ["release"],
       "displayName": "Release Developer",
-      "description": "Release build with tests and native search benchmark enabled",
+      "description": "Release build with tests enabled",
       "cacheVariables": {
-        "BUILD_TESTING": "ON",
-        "LATRUNCULI_BUILD_BENCHMARK": "ON"
+        "BUILD_TESTING": "ON"
       }
     },
     {
       "name": "release-stats",
       "inherits": ["release-dev"],
       "displayName": "Release with search stats",
-      "description": "Release build with search stats, tests, and native search benchmark enabled",
+      "description": "Release build with search stats and tests enabled",
       "cacheVariables": {
         "LATRUNCULI_SEARCH_STATS": "ON"
       }
@@ -109,8 +107,7 @@
     },
     {
       "name": "profile",
-      "configurePreset": "profile",
-      "targets": ["latrunculi-benchmark"]
+      "configurePreset": "profile"
     }
   ],
   "testPresets": [

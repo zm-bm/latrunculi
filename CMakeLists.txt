@@ -105,16 +105,6 @@ add_executable(latrunculi
 target_link_libraries(latrunculi PRIVATE latrunculi_lib)
 set_property(TARGET latrunculi PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE ${LATRUNCULI_RELEASE_IPO})
 
-option(LATRUNCULI_BUILD_BENCHMARK "Build native search benchmark" OFF)
-if(LATRUNCULI_BUILD_BENCHMARK)
-    add_executable(latrunculi-benchmark tools/benchmark.cpp)
-    target_compile_definitions(latrunculi-benchmark PRIVATE
-        LATRUNCULI_SEARCH_SUITE="${CMAKE_CURRENT_SOURCE_DIR}/tools/resources/search.epd"
-    )
-    target_link_libraries(latrunculi-benchmark PRIVATE latrunculi_lib)
-    set_property(TARGET latrunculi-benchmark PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE ${LATRUNCULI_RELEASE_IPO})
-endif()
-
 if(BUILD_TESTING)
     add_subdirectory(third_party/googletest)
 
