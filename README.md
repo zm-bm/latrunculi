@@ -1,27 +1,22 @@
 # Latrunculi
 
-Latrunculi is a free and open-source UCI chess engine written in C++23.
+Latrunculi is a free and open-source UCI chess engine written in C++23. It uses
+bitboards, multithreaded principal variation search, and HalfKP NNUE evaluation
+with [pretrained weights from Stockfish 12](networks/README.md).
 
-**Estimated strength: ~2,950 CCRL Blitz Elo (v1.2.0).**
-Unofficial estimate from 12,032 games against six reference engines at `10+0.1`;
-see the [results and test conditions](docs/releases/1.2.0.md#ccrl-blitz-estimate).
+Version 1.2.0 has an unofficial strength estimate of roughly 2,950 CCRL Blitz Elo,
+based on [12,032 games against six reference engines](docs/releases/1.2.0.md#ccrl-blitz-estimate).
 
-## Features
+## Download and run
 
-- Bitboards with PEXT or magic sliding attacks
-- Iterative-deepening PVS with aspiration windows and quiescence search
-- Lazy SMP parallel search with a shared transposition table
-- Staged move ordering, late move reductions, and null-move and futility pruning
-- Handcrafted tapered evaluation with tunable weights
-
-See [Architecture](docs/architecture.md) for how these fit together.
+Linux binaries and source archives are available on the
+[releases page](https://github.com/zm-bm/latrunculi/releases).
+Add the downloaded executable as a UCI engine in your chess GUI.
 
 ## Build
 
-[Releases](https://github.com/zm-bm/latrunculi/releases) include a Linux x86-64
-binary (requires POPCNT), a source archive, and checksums.
-
-To build from source, you need GCC 13+ or Clang 18+, CMake 3.23+, and Git.
+To build on Linux x86-64, install CMake 3.23+, Git, and GCC 13+ or Clang 18+
+with a C++23 standard library:
 
 ```bash
 git clone --recurse-submodules https://github.com/zm-bm/latrunculi.git
@@ -30,60 +25,30 @@ cmake --preset release
 cmake --build --preset release
 ```
 
-On x86-64, POPCNT is enabled by default. For older processors, add
-`-DLATRUNCULI_USE_POPCNT=OFF` to the configure command.
+The NNUE network is included in the executable; no separate download is needed.
 
-## Run
+Linux is the primary development platform. [CI](.github/workflows/ci.yml) also
+defines macOS and Windows builds. MSVC and clang-cl are unsupported.
 
-Add `build/release/latrunculi` to a UCI-compatible chess GUI, or run it directly:
-
-```bash
-./build/release/latrunculi
-```
-
-For a terminal test, enter the following commands. This uses four search
-threads and 64 MiB for the transposition table:
-
-```text
-uci
-setoption name Threads value 4
-setoption name Hash value 64
-isready
-ucinewgame
-position startpos moves e2e4 e7e5
-go depth 10
-```
-
-Wait for `bestmove`, then enter `quit` to exit.
-
-- `go movetime 1000` sets a one-second search limit; `go infinite` searches
-  until you send `stop`.
-- `help` lists console commands, including `d` to display the board, `eval`
-  to score the position, and `perft <depth>` to count legal move sequences.
-
-From the shell, `./build/release/latrunculi bench` runs the built-in benchmark.
+The build produces `build/release/latrunculi`.
 
 ## Development
 
-Configure, build, and run the complete test suite:
+Build and run the C++ unit, integration, and randomized stress tests:
 
 ```bash
-cmake --preset debug
-cmake --build --preset debug
-ctest --preset debug
+cmake --preset release-dev
+cmake --build --preset release-dev
+ctest --preset release-dev
 ```
 
-## Documentation
+Additional presets in [CMakePresets.json](CMakePresets.json) include `profile`,
+`asan-ubsan`, and `tsan`.
 
 - [Architecture](docs/architecture.md)
-- [OpenBench testing](docs/engine-development.md#test-strength)
-- [Development manual](docs/engine-development.md)
-- [Development scripts](docs/scripts.md)
-- [Evaluation tuning](docs/scripts.md#tune)
 - [Roadmap](docs/roadmap.md)
-- [1.2.0 release notes](docs/releases/1.2.0.md)
-- [UCI protocol reference](docs/uci-protocol-specification.txt)
 
 ## License
 
 Latrunculi is licensed under the [GNU General Public License v3.0](LICENSE.txt).
+The bundled network is distributed under [CC0](networks/LICENSE).

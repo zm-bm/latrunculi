@@ -30,12 +30,6 @@ bool has_duplicates(const auto& moves) {
     return false;
 }
 
-bool are_disjoint(const std::vector<Move>& lhs, const std::vector<Move>& rhs) {
-    return std::none_of(lhs.begin(), lhs.end(), [&](Move move) {
-        return std::find(rhs.begin(), rhs.end(), move) != rhs.end();
-    });
-}
-
 } // namespace
 
 TEST(MoveGeneratorTest, PseudoLegalDispatchesToNonEvasionsOrEvasions) {
@@ -89,9 +83,7 @@ TEST(MoveGeneratorTest, NoisyAndQuietMovesPartitionAndClassifyNonEvasions) {
         const auto noisy_moves = emitted_moves<movegen::GenerationKind::Noisy>(board);
         const auto quiet_moves = emitted_moves<movegen::GenerationKind::Quiet>(board);
         EXPECT_FALSE(has_duplicates(non_evasions)) << fen;
-        EXPECT_FALSE(has_duplicates(noisy_moves)) << fen;
-        EXPECT_FALSE(has_duplicates(quiet_moves)) << fen;
-        EXPECT_TRUE(are_disjoint(noisy_moves, quiet_moves)) << fen;
+        // A permutation of a unique list proves both completeness and disjointness.
         auto combined = noisy_moves;
         combined.insert(combined.end(), quiet_moves.begin(), quiet_moves.end());
         EXPECT_TRUE(std::ranges::is_permutation(non_evasions, combined)) << fen;

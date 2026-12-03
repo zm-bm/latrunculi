@@ -1,17 +1,15 @@
 #include "uci/writer.hpp"
 
 #include <barrier>
+#include <format>
 #include <sstream>
 #include <string>
 #include <thread>
 
 #include <gtest/gtest.h>
 
-#include "board/board.hpp"
 #include "core/constants.hpp"
 #include "search/search_state.hpp"
-#include "search/tt.hpp"
-#include "support/board_fixtures.hpp"
 #include "uci/options.hpp"
 
 namespace {
@@ -37,18 +35,10 @@ protected:
     std::ostringstream oss, err;
     uci::Writer writer{oss, err};
 
-    void SetUp() override {
-        oss.str("");
-        oss.clear();
-        err.str("");
-        err.clear();
-    }
-
     std::string write_search_info(const search::RootLine& line,
-                                  const Board& board,
                                   NodeCount nodes = 0,
                                   Milliseconds time = Milliseconds{0}) {
-        writer.report_progress(line, board, nodes, time);
+        writer.report_progress(line, nodes, time);
         std::string output = oss.str();
         oss.str("");
         oss.clear();
@@ -63,20 +53,14 @@ TEST_F(UciWriterTest, Help) {
 }
 
 TEST_F(UciWriterTest, Identify) {
-    uci::Options options;
-    search::TranspositionTable default_table;
-
-    writer.identify(options);
+    writer.identify();
 
     const std::string identity = "id name Latrunculi " + std::string{engine::version} + '\n';
     EXPECT_TRUE(oss.str().starts_with(identity));
-    EXPECT_EQ(default_table.capacity_mb(), static_cast<std::size_t>(options.hash.default_value));
-    EXPECT_NE(oss.str().find("uciok"), std::string::npos);
-    EXPECT_NE(oss.str().find("option name Hash type spin default 32 min 1 max 2048"),
-              std::string::npos);
-    EXPECT_NE(oss.str().find("option name Clear Hash type button"), std::string::npos);
-    EXPECT_NE(oss.str().find("option name Ponder type check default false"), std::string::npos);
-    EXPECT_EQ(oss.str().find("option name Debug"), std::string::npos);
+    const std::string transcript = oss.str();
+    ASSERT_TRUE(transcript.ends_with("uciok\n"));
+    EXPECT_EQ(transcript.find("uciok\n"), transcript.size() - 6);
+    EXPECT_TRUE(transcript.ends_with(uci::option_declarations() + "uciok\n"));
 }
 
 TEST_F(UciWriterTest, Ready) {
@@ -95,19 +79,23 @@ TEST_F(UciWriterTest, BestmoveFormatsNullMoveAsUciNullMove) {
     EXPECT_EQ(oss.str(), "bestmove 0000\n");
 }
 
-TEST_F(UciWriterTest, SearchProgressWritesScoreFormats) {
+TEST_F(UciWriterTest, SearchProgressSerializesScoresAndPv) {
     struct ScoreCase {
         int value;
         std::string expected_score;
     };
 
     const ScoreCase cases[] = {
-        {.value = 50, .expected_score = "score cp 50"},
+        {.value = 208, .expected_score = "score cp 100"},
+        {.value = -208, .expected_score = "score cp -100"},
+        {.value = 50, .expected_score = "score cp 24"},
+        {.value = -50, .expected_score = "score cp -24"},
+        {.value = 30000, .expected_score = "score cp 14423"},
+        {.value = -30000, .expected_score = "score cp -14423"},
         {.value = scores::mate - 4, .expected_score = "score mate 2"},
         {.value = -(scores::mate - 4), .expected_score = "score mate -2"},
     };
 
-    Board board{board_test::fen::start};
     for (const ScoreCase& test_case : cases) {
         search::RootLine line{
             .root_move = Move{E2, E4},
@@ -117,40 +105,21 @@ TEST_F(UciWriterTest, SearchProgressWritesScoreFormats) {
             .pv = pv_for_line(Move{E2, E4}, Move{E7, E5}),
         };
 
-        const std::string output = write_search_info(line, board, 1000, Milliseconds{100});
-
-        EXPECT_NE(output.find("depth 10"), std::string::npos);
-        EXPECT_NE(output.find(test_case.expected_score), std::string::npos);
-        EXPECT_NE(output.find("nps 10"), std::string::npos);
-        EXPECT_NE(output.find("pv e2e4 e7e5"), std::string::npos);
+        SCOPED_TRACE(test_case.expected_score);
+        EXPECT_EQ(write_search_info(line, 1234, Milliseconds{56}),
+                  std::format("info depth 10 {} nodes 1234 time 56 nps 22035 pv e2e4 e7e5\n",
+                              test_case.expected_score));
     }
 }
 
-TEST_F(UciWriterTest, SearchProgressSerializesLegalRootPv) {
-    Board board{board_test::fen::start};
-    search::RootLine line{
-        .root_move = Move{E2, E4},
-        .value = 20,
-        .depth = 2,
-        .completed = true,
-        .pv = pv_for_line(Move{E2, E4}, Move{E7, E5}),
-    };
-
-    EXPECT_EQ(write_search_info(line, board, 1234, Milliseconds{56}),
-              "info depth 2 score cp 20 nodes 1234 time 56 nps 22035 pv e2e4 e7e5\n");
-}
-
-TEST_F(UciWriterTest, SearchProgressClearsUnusableRootPv) {
-    Board board{board_test::fen::start};
-
+TEST_F(UciWriterTest, SearchProgressOmitsUnusableRootPv) {
     search::RootLine null_best{
         .root_move = NULL_MOVE,
         .value = scores::draw,
         .depth = 1,
         .completed = true,
     };
-    EXPECT_EQ(write_search_info(null_best, board),
-              "info depth 1 score cp 0 nodes 0 time 0 nps 0\n");
+    EXPECT_EQ(write_search_info(null_best), "info depth 1 score cp 0 nodes 0 time 0 nps 0\n");
 
     search::RootLine incomplete{
         .root_move = Move{E2, E4},
@@ -159,8 +128,7 @@ TEST_F(UciWriterTest, SearchProgressClearsUnusableRootPv) {
         .completed = false,
         .pv = pv_for_move(Move{E2, E4}),
     };
-    EXPECT_EQ(write_search_info(incomplete, board),
-              "info depth 1 score cp 0 nodes 0 time 0 nps 0\n");
+    EXPECT_EQ(write_search_info(incomplete), "info depth 1 score cp 0 nodes 0 time 0 nps 0\n");
 
     search::RootLine depth_zero{
         .root_move = Move{E2, E4},
@@ -169,38 +137,15 @@ TEST_F(UciWriterTest, SearchProgressClearsUnusableRootPv) {
         .completed = true,
         .pv = pv_for_move(Move{E2, E4}),
     };
-    EXPECT_EQ(write_search_info(depth_zero, board),
-              "info depth 0 score cp 0 nodes 0 time 0 nps 0\n");
-}
+    EXPECT_EQ(write_search_info(depth_zero), "info depth 0 score cp 0 nodes 0 time 0 nps 0\n");
 
-TEST_F(UciWriterTest, SearchProgressRejectsStaleRootPv) {
-    Board board{board_test::fen::start};
-
-    search::RootLine first_move_mismatch{
+    search::RootLine empty_pv{
         .root_move = Move{E2, E4},
         .value = scores::draw,
         .depth = 1,
         .completed = true,
-        .pv = pv_for_move(Move{D2, D4}),
     };
-    EXPECT_EQ(write_search_info(first_move_mismatch, board),
-              "info depth 1 score cp 0 nodes 0 time 0 nps 0\n");
-
-    search::RootLine illegal_child{
-        .root_move = Move{E2, E4},
-        .value = scores::draw,
-        .depth = 2,
-        .completed = true,
-        .pv = pv_for_line(Move{E2, E4}, Move{H1, H2}),
-    };
-    EXPECT_EQ(write_search_info(illegal_child, board),
-              "info depth 2 score cp 0 nodes 0 time 0 nps 0\n");
-}
-
-TEST_F(UciWriterTest, InfoString) {
-    std::string info = "This is a test info string";
-    writer.info_string(info);
-    EXPECT_NE(oss.str().find(info), std::string::npos);
+    EXPECT_EQ(write_search_info(empty_pv), "info depth 1 score cp 0 nodes 0 time 0 nps 0\n");
 }
 
 TEST_F(UciWriterTest, InfoStringSanitizesLineBreaks) {

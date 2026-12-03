@@ -1,19 +1,24 @@
 #include "search/thread_pool.hpp"
 
-#include <algorithm>
 #include <cassert>
+
+#include "search/thread.hpp"
+#include "search/tt.hpp"
 
 namespace search {
 
-Thread::Thread(int id, Reporter& reporter, ThreadPool& pool)
-    : worker(id, reporter, pool),
+Thread::Thread(int id, ThreadPool& pool)
+    : worker(id, pool),
       native_thread(&Thread::idle_loop, this) {}
 
 Thread::~Thread() {
-    shutdown();
-    if (native_thread.joinable()) {
-        native_thread.join();
+    {
+        std::lock_guard lock(state_mutex);
+        assert(!searching);
+        shutdown_requested = true;
     }
+    state_cv.notify_one();
+    native_thread.join();
 }
 
 // ThreadPool-facing lifecycle.
@@ -22,20 +27,8 @@ void Thread::request_stop() {
 }
 
 void Thread::wait_for_idle() {
-    {
-        std::unique_lock<std::mutex> lock(state_mutex);
-        state_cv.wait(lock, [&] { return !searching; });
-    }
-}
-
-void Thread::shutdown() {
-    request_stop();
-    wait_for_idle();
-    {
-        std::lock_guard<std::mutex> lk(state_mutex);
-        shutdown_requested = true;
-    }
-    state_cv.notify_one();
+    std::unique_lock<std::mutex> lock(state_mutex);
+    state_cv.wait(lock, [&] { return !searching; });
 }
 
 bool Thread::is_searching() const {
@@ -55,19 +48,20 @@ void Thread::idle_loop() {
             if (shutdown_requested)
                 break;
         }
-        worker.search();
+        const auto best_move = worker.search();
         {
             std::lock_guard<std::mutex> lk(state_mutex);
             // Keep final publication and the idle transition atomic for
             // lifecycle observers.
-            worker.publish_final_result();
+            if (best_move)
+                worker.publish_final_result(*best_move);
             searching = false;
         }
         state_cv.notify_all();
     }
 }
 
-void Thread::configure_search(const Board& root_board, Limits limits, TimePoint start_time) {
+void Thread::configure_search(const Board& root_board, const Limits& limits, TimePoint start_time) {
     std::lock_guard<std::mutex> lock(state_mutex);
 
     assert(!searching);
@@ -89,21 +83,24 @@ void Thread::wake_for_search() {
 
 ThreadPool::ThreadPool(size_t thread_count, Reporter& reporter)
     : reporter(reporter) {
+    assert(thread_count > 0);
     threads.reserve(thread_count);
     for (size_t i = 0; i < thread_count; ++i) {
-        threads.push_back(
-            std::unique_ptr<Thread>{new Thread(static_cast<int>(i), reporter, *this)});
+        threads.push_back(std::unique_ptr<Thread>{new Thread(static_cast<int>(i), *this)});
     }
 }
 
 ThreadPool::~ThreadPool() {
-    shutdown();
+    request_stop();
+    wait();
+    threads.clear();
 }
 
 // Search lifecycle.
-bool ThreadPool::start_search(const Board& root_board, Limits limits) {
-    if (shutdown_requested || threads.empty() || is_searching())
-        return false;
+void ThreadPool::start_search(const Board& root_board, Limits limits) {
+    assert(!is_searching());
+
+    limits.normalize();
 
     const TimePoint start_time = SearchClock::now();
     pondering.store(limits.ponder, std::memory_order_relaxed);
@@ -113,8 +110,6 @@ bool ThreadPool::start_search(const Board& root_board, Limits limits) {
 
     // The main worker prepares the shared TT before waking configured helpers.
     threads.front()->wake_for_search();
-
-    return true;
 }
 
 void ThreadPool::request_stop() {
@@ -136,44 +131,32 @@ void ThreadPool::wait() {
     }
 }
 
-void ThreadPool::clear_search_heuristics() {
+void ThreadPool::clear_hash() {
     assert(!is_searching());
+    tt.clear();
+}
 
+void ThreadPool::resize_hash(std::size_t megabytes) {
+    assert(!is_searching());
+    tt.resize(megabytes);
+}
+
+void ThreadPool::clear_search_state() {
+    assert(!is_searching());
     for (auto& thread : threads)
         thread->worker.clear_search_heuristics();
-}
-
-bool ThreadPool::settle(Board& position) {
-    if (shutdown_requested || threads.empty() || is_searching())
-        return false;
-
-    return threads.front()->worker.settle(position);
-}
-
-void ThreadPool::shutdown() {
-    if (shutdown_requested)
-        return;
-
-    shutdown_requested = true;
-    request_stop();
-
-    for (auto& thread : threads) {
-        thread->shutdown();
-    }
+    tt.clear();
 }
 
 // Worker configuration.
-bool ThreadPool::resize(size_t thread_count) {
-    if (shutdown_requested || is_searching())
-        return false;
+void ThreadPool::resize(size_t thread_count) {
+    assert(thread_count > 0);
+    assert(!is_searching());
 
     if (thread_count == threads.size())
-        return true;
+        return;
 
     if (thread_count < threads.size()) {
-        for (size_t i = thread_count; i < threads.size(); ++i) {
-            threads[i]->shutdown();
-        }
         threads.resize(thread_count);
     } else {
         const size_t installed_count = threads.size();
@@ -183,14 +166,11 @@ bool ThreadPool::resize(size_t thread_count) {
         std::vector<std::unique_ptr<Thread>> additions;
         additions.reserve(thread_count - installed_count);
         for (size_t i = installed_count; i < thread_count; ++i)
-            additions.push_back(
-                std::unique_ptr<Thread>{new Thread(static_cast<int>(i), reporter, *this)});
+            additions.push_back(std::unique_ptr<Thread>{new Thread(static_cast<int>(i), *this)});
 
         for (auto& thread : additions)
             threads.push_back(std::move(thread));
     }
-
-    return true;
 }
 
 size_t ThreadPool::thread_count() const {
@@ -199,8 +179,7 @@ size_t ThreadPool::thread_count() const {
 
 // Search progress and results.
 bool ThreadPool::is_searching() const {
-    auto is_searching = [](const auto& thread) { return thread->is_searching(); };
-    return std::any_of(threads.begin(), threads.end(), is_searching);
+    return threads.front()->is_searching();
 }
 
 NodeCount ThreadPool::nodes_searched() const {
@@ -211,9 +190,10 @@ NodeCount ThreadPool::nodes_searched() const {
     return total;
 }
 
+// Called by the main worker after waiting for all helpers to become idle.
 RootLine ThreadPool::select_root_result(RootLine fallback) const {
     for (const auto& thread : threads) {
-        const RootLine candidate = thread->worker.root_snapshot();
+        const RootLine& candidate = thread->worker.accepted_result;
         if (is_better_root_line(candidate, fallback))
             fallback = candidate;
     }

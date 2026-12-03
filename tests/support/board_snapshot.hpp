@@ -1,7 +1,6 @@
 #pragma once
 
 #include <array>
-#include <cstdint>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -32,9 +31,8 @@ struct BoardSnapshot {
     Bitboard checkers;
     std::array<Bitboard, N_COLORS> blockers{};
     std::array<Square, N_COLORS> kings{};
-    eval::BaseTerms base_terms;
+    eval::Accumulators neural_state;
     std::array<std::array<Bitboard, N_PIECETYPES>, N_COLORS> piece_bb{};
-    std::array<std::array<std::uint8_t, N_PIECETYPES>, N_COLORS> counts{};
 };
 
 inline BoardSnapshot snapshot_board(const Board& board) {
@@ -47,7 +45,7 @@ inline BoardSnapshot snapshot_board(const Board& board) {
     snapshot.can_unmake = board.can_unmake();
     snapshot.occupancy = board.occupancy();
     snapshot.checkers = board.checkers();
-    snapshot.base_terms = board.base_terms();
+    snapshot.neural_state = board.neural_state();
 
     for (int c = BLACK; c < N_COLORS; ++c) {
         const auto color = Color(c);
@@ -57,15 +55,14 @@ inline BoardSnapshot snapshot_board(const Board& board) {
 
         for (int p = PAWN; p <= KING; ++p) {
             snapshot.piece_bb[c][p] = piece_bits(board, color, PieceType(p));
-            snapshot.counts[c][p] = board.count(color, PieceType(p));
         }
     }
 
     return snapshot;
 }
 
-inline void expect_base_terms_consistent(const Board& board) {
-    EXPECT_EQ(board.base_terms(), board.recompute_base_terms());
+inline void expect_neural_state_consistent(const Board& board) {
+    EXPECT_EQ(board.neural_state(), eval::refresh(board));
 }
 
 inline void expect_same_board_snapshot(const Board& board, const BoardSnapshot& expected) {
@@ -76,8 +73,8 @@ inline void expect_same_board_snapshot(const Board& board, const BoardSnapshot& 
     EXPECT_EQ(board.can_unmake(), expected.can_unmake);
     EXPECT_EQ(board.occupancy(), expected.occupancy);
     EXPECT_EQ(board.checkers(), expected.checkers);
-    EXPECT_EQ(board.base_terms(), expected.base_terms);
-    expect_base_terms_consistent(board);
+    EXPECT_EQ(board.neural_state(), expected.neural_state);
+    expect_neural_state_consistent(board);
 
     for (int c = BLACK; c < N_COLORS; ++c) {
         const auto color = Color(c);
@@ -90,11 +87,6 @@ inline void expect_same_board_snapshot(const Board& board, const BoardSnapshot& 
 
         for (int p = PAWN; p <= KING; ++p) {
             EXPECT_EQ(piece_bits(board, color, PieceType(p)), expected.piece_bb[c][p])
-                << "color "
-                << c
-                << " piece "
-                << p;
-            EXPECT_EQ(board.count(color, PieceType(p)), expected.counts[c][p])
                 << "color "
                 << c
                 << " piece "

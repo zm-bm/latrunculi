@@ -37,7 +37,7 @@ enum Piece : std::uint8_t {
 // Number of concrete piece-type slots, excluding NO_PIECETYPE.
 inline constexpr int piece_slots = static_cast<int>(KING) - static_cast<int>(PAWN) + 1;
 
-// Aggregate slot used by piece-count/material arrays.
+// Aggregate occupancy slot in the board's piece bitboards.
 inline constexpr int all_pieces_slot = static_cast<int>(NO_PIECETYPE);
 
 // Packs color and piece type into the shared Piece encoding.
@@ -65,7 +65,7 @@ constexpr bool valid_promotion_piece(PieceType piece) {
     return piece >= KNIGHT && piece <= QUEEN;
 }
 
-// Zero-based material/count index for a concrete piece type.
+// Zero-based index for a concrete piece type.
 constexpr int piece_slot(PieceType piece) {
     assert(is_piece_type(piece));
     return static_cast<int>(piece) - static_cast<int>(PAWN);

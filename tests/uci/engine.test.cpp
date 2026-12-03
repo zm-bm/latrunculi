@@ -1,12 +1,67 @@
 #include "support/engine_test_fixture.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <format>
 #include <sstream>
 #include <string>
-#include <vector>
+#include <thread>
+#include <utility>
 
 #include "support/board_fixtures.hpp"
 #include "gtest/gtest.h"
+
+TEST(CapturedOutputTest, CapturesWritesAndResetsWhileIdle) {
+    CapturedOutput output;
+    output.write("ready", 5);
+    output.put('\n');
+    output.flush();
+
+    ASSERT_TRUE(output.good());
+    const auto snapshot = output.str();
+    EXPECT_EQ(snapshot, "ready\n");
+
+    output.str("next");
+    output.put('!');
+    EXPECT_EQ(output.str(), "next!");
+    EXPECT_EQ(snapshot, "ready\n");
+
+    output.str("");
+    output.clear();
+    EXPECT_TRUE(output.str().empty());
+    output << "readyok\n";
+    EXPECT_EQ(output.str(), "readyok\n");
+}
+
+TEST(CapturedOutputTest, SnapshotsDuringWritesPreserveTranscript) {
+    CapturedOutput output;
+    constexpr int lines = 1000;
+    constexpr std::string_view line = "info depth 1\n";
+    std::string expected;
+    for (int index = 0; index < lines; ++index)
+        expected += line;
+
+    std::atomic<bool> finished{false};
+    std::jthread writer([&] {
+        for (int index = 0; index < lines; ++index) {
+            output << "info depth 1";
+            output.put('\n');
+        }
+        finished.store(true);
+    });
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    do {
+        EXPECT_TRUE(expected.starts_with(output.str()));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (!finished.load() && std::chrono::steady_clock::now() < deadline);
+
+    const bool completed = finished.load();
+    writer.join();
+    EXPECT_TRUE(completed);
+    EXPECT_TRUE(output.good());
+    EXPECT_EQ(output.str(), expected);
+}
 
 TEST(EngineLoopTest, ReadsConfiguredInputStream) {
     std::istringstream input{"isready\nquit\n"};
@@ -18,12 +73,60 @@ TEST(EngineLoopTest, ReadsConfiguredInputStream) {
     EXPECT_NE(output.str().find("readyok"), std::string::npos);
 }
 
-TEST_F(EngineTest, ExitCommand) {
-    EXPECT_FALSE(execute("exit"));
+TEST(EngineLoopTest, QuitAndEofAllowDestructionDuringSearch) {
+    for (const std::string mode : {"", "infinite", "ponder"}) {
+        for (const std::string ending : {"quit\n", "exit\n", ""}) {
+            SCOPED_TRACE(mode + " / " + ending);
+            std::istringstream input{
+                "setoption name Threads value 3\nposition startpos\ngo " + mode + '\n' + ending};
+            CapturedOutput output;
+            {
+                uci::Engine engine{output, output, input};
+                engine.loop();
+            }
+            const std::string transcript = output.str();
+            const auto bestmove = transcript.find("bestmove ");
+            ASSERT_NE(bestmove, std::string::npos) << transcript;
+            EXPECT_EQ(transcript.find("bestmove ", bestmove + 1), std::string::npos);
+            EXPECT_EQ(transcript.find("bestmove 0000"), std::string::npos);
+        }
+    }
 }
 
-TEST_F(EngineTest, QuitCommand) {
+TEST_F(EngineTest, UnknownPrefixesRecoverWithoutRedispatchingPayload) {
+    EXPECT_TRUE(execute("noise ignored isready"));
+    EXPECT_EQ(output.str(), "readyok\n");
+
+    for (const auto command :
+         {"debug joho isready",
+          "noise setoption name Debug value isready",
+          "position invalid quit"}) {
+        SCOPED_TRACE(command);
+        output.str("");
+        EXPECT_TRUE(execute(command));
+        EXPECT_NE(output.str().find("error:"), std::string::npos);
+        EXPECT_EQ(output.str().find("readyok"), std::string::npos);
+    }
+    for (const auto command : {"", " \t ", "notacommand arg", "register quit"}) {
+        SCOPED_TRACE(command);
+        output.str("");
+        EXPECT_TRUE(execute(command));
+        EXPECT_TRUE(output.str().empty());
+    }
+}
+
+TEST_F(EngineTest, BoardDisplayAliasMatchesBoardCommand) {
+    EXPECT_TRUE(execute("board"));
+    const auto expected = output.str();
+    ASSERT_FALSE(expected.empty());
+    output.str("");
+    EXPECT_TRUE(execute("d"));
+    EXPECT_EQ(output.str(), expected);
+}
+
+TEST_F(EngineTest, QuitAndExitEndTheCommandLoop) {
     EXPECT_FALSE(execute("quit"));
+    EXPECT_FALSE(execute("exit"));
 }
 
 TEST_F(EngineTest, RegisterCommandIsSilentNoop) {
@@ -56,33 +159,25 @@ TEST_F(EngineTest, UnknownInputIsIgnoredAndRecoveredDebugControlsDiagnostics) {
     EXPECT_TRUE(output.str().empty()) << output.str();
 }
 
-struct CommandCase {
-    std::vector<std::string> commands;
-    std::string expected_fen;
-    std::string expected_output;
-};
+TEST_F(EngineTest, IdentifiesItselfAndReportsReadiness) {
+    EXPECT_TRUE(execute("uci"));
+    EXPECT_NE(output.str().find("id name Latrunculi"), std::string::npos);
+    EXPECT_NE(output.str().find("uciok\n"), std::string::npos);
 
-class EngineCommandsTest : public EngineTest, public ::testing::WithParamInterface<CommandCase> {};
-
-TEST_P(EngineCommandsTest, ValidateCommands) {
-    const auto& param = GetParam();
-
-    for (const auto& cmd : param.commands)
-        EXPECT_TRUE(execute(cmd));
-    EXPECT_EQ(board().to_fen(), param.expected_fen);
-    EXPECT_NE(output.str().find(param.expected_output), std::string::npos);
+    output.str("");
+    EXPECT_TRUE(execute("isready"));
+    EXPECT_EQ(output.str(), "readyok\n");
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    EngineCommandsTests,
-    EngineCommandsTest,
-    ::testing::Values(
-        CommandCase{{"uci"}, board_test::fen::start, "id name Latrunculi"},
-        CommandCase{{"invalidcommand"}, board_test::fen::start, ""},
-        CommandCase{{"isready"}, board_test::fen::start, "readyok"},
-        CommandCase{{"ucinewgame"}, board_test::fen::start, ""},
-        CommandCase{{"position startpos", "move e2e4"}, board_test::fen::after_e2e4, ""},
-        CommandCase{{"position startpos", "move e2e4", "move undo"}, board_test::fen::start, ""},
-        CommandCase{{"position startpos", "moves"}, board_test::fen::start, "e2e4"},
-        CommandCase{{"position startpos", "perft 1"}, board_test::fen::start, "NODES: 20"},
-        CommandCase{{"position startpos", "perft 0"}, board_test::fen::start, "NODES: 1"}));
+TEST_F(EngineTest, PerftCommandReportsNodesWithoutChangingPosition) {
+    for (const auto& [command, expected] : {
+             std::pair{"perft 0", "NODES: 1"},
+             std::pair{"perft 1", "NODES: 20"},
+         }) {
+        SCOPED_TRACE(command);
+        output.str("");
+        EXPECT_TRUE(execute(command));
+        EXPECT_NE(output.str().find(expected), std::string::npos);
+        EXPECT_EQ(board().to_fen(), board_test::fen::start);
+    }
+}

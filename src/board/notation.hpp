@@ -2,9 +2,14 @@
 
 #include <format>
 #include <string>
+#include <string_view>
 
 class Board;
 struct Move;
+
+// Returns NULL_MOVE when the text does not identify a legal move.
+[[nodiscard]]
+Move parse_uci_move(const Board& board, std::string_view text);
 
 [[nodiscard]]
 std::string to_san(const Board& board, Move move);

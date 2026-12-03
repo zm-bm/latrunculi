@@ -7,15 +7,10 @@
 
 #include "board/board.hpp"
 #include "eval/evaluation.hpp"
-#include "movegen/moves.hpp"
 #include "search/search_state.hpp"
-#include "search/thread_pool.hpp"
 #include "search/tt.hpp"
-#include "search/worker.hpp"
 #include "support/board_fixtures.hpp"
-#include "support/search_reporter.hpp"
-#include "support/search_test_access.hpp"
-#include "support/search_thread_test_access.hpp"
+#include "support/search_fixture.hpp"
 
 namespace search {
 
@@ -32,29 +27,15 @@ PV pv_for(Move first, Move second = NULL_MOVE) {
     return pv;
 }
 
-class RootSearchTest : public ::testing::Test {
+class RootSearchTest : public SearchTest {
 protected:
-    RecordingSearchReporter reporter;
-    ThreadPool pool{1, reporter};
-    Thread& thread{SearchThreadTestAccess::thread(pool)};
-    Worker& worker{SearchThreadTestAccess::worker(thread)};
-    Limits limits;
-
-    void SetUp() override {
-        limits.depth = 4;
-        tt.clear();
-    }
-
     void load(const Board& board, int depth = 4) {
         tt.clear();
-        limits.depth = depth;
-        worker.configure_search(board, limits, SearchClock::now());
-        SearchTestAccess::reset(worker);
+        configure(board, depth);
     }
 
-    Board& position() { return SearchTestAccess::board(worker); }
     RootLine& result() { return SearchTestAccess::accepted_result(worker); }
-    std::vector<RootLine>& candidates() { return SearchTestAccess::root_candidates(worker); }
+    std::vector<RootCandidate>& candidates() { return SearchTestAccess::root_candidates(worker); }
 
     void build_candidates() { SearchTestAccess::build_root_candidates(worker); }
 
@@ -63,22 +44,12 @@ protected:
         SearchTestAccess::search_root(worker);
     }
 
-    Move find_move(std::string_view move_string) {
-        return movegen::UnscoredMoves(position()).next_matching([&](Move move) {
-            return move.str() == move_string;
-        });
-    }
-
     int progress_count(int depth) const {
         return static_cast<int>(
             std::ranges::count_if(reporter.progress, [depth](const RootLine& line) {
                 return line.depth == depth;
             }));
     }
-
-#if LATRUNCULI_SEARCH_STATS
-    const Counters& counters() { return SearchTestAccess::instrumentation(worker).raw_counters(); }
-#endif
 };
 
 } // namespace
@@ -88,11 +59,11 @@ TEST_F(RootSearchTest, SearchesDrawnRootForLegalMove) {
     load(board, 1);
     ASSERT_TRUE(position().is_draw());
 
-    EXPECT_EQ(worker.search(), scores::draw);
+    SearchTestAccess::search(worker);
+    EXPECT_EQ(result().value, scores::draw);
     EXPECT_TRUE(result().completed);
     EXPECT_TRUE(position().is_legal_move(result().root_move));
     EXPECT_GT(worker.node_count(), 1U);
-    EXPECT_EQ(worker.root_snapshot().root_move, result().root_move);
 }
 
 TEST_F(RootSearchTest, DoesNotStoreRootPositionInTt) {
@@ -101,7 +72,7 @@ TEST_F(RootSearchTest, DoesNotStoreRootPositionInTt) {
     const PositionKey root_key = position().tt_key();
 
     root_search();
-    EXPECT_FALSE(tt.probe(root_key).record.has_value());
+    EXPECT_FALSE(tt.probe(root_key, 0).record.has_value());
 }
 
 TEST_F(RootSearchTest, ResearchesLateRootAlphaImprovement) {
@@ -115,20 +86,22 @@ TEST_F(RootSearchTest, ResearchesLateRootAlphaImprovement) {
     ASSERT_FALSE(winning.is_null());
 
     const auto first_it =
-        std::find_if(candidates().begin(), candidates().end(), [&](const RootLine& line) {
+        std::find_if(candidates().begin(), candidates().end(), [&](const RootCandidate& line) {
             return line.root_move == first;
         });
     const auto winning_it =
-        std::find_if(candidates().begin(), candidates().end(), [&](const RootLine& line) {
+        std::find_if(candidates().begin(), candidates().end(), [&](const RootCandidate& line) {
             return line.root_move == winning;
         });
     ASSERT_NE(first_it, candidates().end());
     ASSERT_NE(winning_it, candidates().end());
-    const RootLine first_line = *first_it;
-    const RootLine winning_line = *winning_it;
+    const RootCandidate first_line = *first_it;
+    const RootCandidate winning_line = *winning_it;
     candidates() = {first_line, winning_line};
 
-    ASSERT_TRUE(SearchTestAccess::search_root_window(worker, 1, 1, -scores::inf, scores::inf));
+    const auto best = SearchTestAccess::search_root_window(worker, 1, 1, -scores::inf, scores::inf);
+    ASSERT_TRUE(best);
+    EXPECT_EQ(best->root_move, winning);
     EXPECT_GT(candidates()[1].value, candidates()[0].value);
     EXPECT_EQ(progress_count(1), 2);
 
@@ -137,16 +110,14 @@ TEST_F(RootSearchTest, ResearchesLateRootAlphaImprovement) {
 #endif
 
     // Reuse the same child storage for a full search followed by a failed scout.
-    const RootLine best = candidates()[1];
-    candidates() = {best, first_line};
+    candidates() = {winning_line, first_line};
     auto& child = SearchTestAccess::frames(worker)[1];
     child.pv = pv_for(Move(E2, E4), Move(E7, E5));
-    ASSERT_TRUE(SearchTestAccess::search_root_window(worker, 1, 1, -scores::inf, scores::inf));
+    const auto repeated =
+        SearchTestAccess::search_root_window(worker, 1, 1, -scores::inf, scores::inf);
+    ASSERT_TRUE(repeated);
     EXPECT_LT(candidates()[1].value, candidates()[0].value);
-    EXPECT_EQ(candidates()[0].pv, best.pv);
-    ASSERT_EQ(candidates()[1].pv.size(), 1);
-    EXPECT_EQ(candidates()[1].pv.front(), first);
-    EXPECT_FALSE(child.state.pv_enabled);
+    EXPECT_EQ(*repeated, *best);
     EXPECT_TRUE(child.pv.empty());
 }
 
@@ -162,9 +133,9 @@ TEST_F(RootSearchTest, BuildsLegalRootCandidates) {
 
     build_candidates();
     ASSERT_EQ(candidates().size(), static_cast<std::size_t>(expected));
-    for (const RootLine& line : candidates()) {
+    for (const RootCandidate& line : candidates()) {
         EXPECT_TRUE(position().is_legal_pseudo_move(line.root_move));
-        EXPECT_FALSE(line.completed);
+        EXPECT_EQ(line.value, -scores::inf);
     }
 }
 
@@ -172,7 +143,7 @@ TEST_F(RootSearchTest, CompletesOrdersAndPublishesPV) {
     Board board{board_test::fen::start};
     load(board, 2);
 
-    (void)worker.search();
+    SearchTestAccess::search(worker);
 
     ASSERT_TRUE(result().completed);
     ASSERT_TRUE(position().is_legal_move(result().root_move));
@@ -180,10 +151,52 @@ TEST_F(RootSearchTest, CompletesOrdersAndPublishesPV) {
     ASSERT_EQ(result().pv.size(), 2);
     EXPECT_EQ(result().pv.front(), result().root_move);
     ASSERT_FALSE(candidates().empty());
-    EXPECT_EQ(candidates().front(), result());
+    EXPECT_EQ(candidates().front().root_move, result().root_move);
+    EXPECT_EQ(candidates().front().value, result().value);
     for (std::size_t i = 1; i < candidates().size(); ++i)
-        EXPECT_FALSE(is_better_root_line(candidates()[i], candidates()[i - 1]));
-    EXPECT_EQ(worker.root_snapshot(), result());
+        EXPECT_FALSE(is_better_root_candidate(candidates()[i], candidates()[i - 1]));
+}
+
+TEST(RootCandidateTest, OrdersScoresAndTiesWithoutReorderingUnsearchedMoves) {
+    std::array candidates{
+        RootCandidate{Move(H2, H3)},
+        RootCandidate{Move(E2, E4), 10},
+        RootCandidate{Move(A2, A3)},
+        RootCandidate{Move(D2, D4), 10},
+        RootCandidate{Move(G1, F3), 20},
+        RootCandidate{Move(B1, C3), -10},
+    };
+    std::stable_sort(candidates.begin(), candidates.end(), is_better_root_candidate);
+
+    const std::array expected{
+        Move(G1, F3),
+        Move(D2, D4),
+        Move(E2, E4),
+        Move(B1, C3),
+        Move(H2, H3),
+        Move(A2, A3),
+    };
+    for (std::size_t i = 0; i < expected.size(); ++i)
+        EXPECT_EQ(candidates[i].root_move, expected[i]);
+}
+
+TEST_F(RootSearchTest, ScoutTieRetainsFullWindowResult) {
+    load(Board{board_test::fen::start}, 1);
+    const Move first = find_move("e2e4");
+    const Move second = find_move("d2d4");
+    ASSERT_LT(second.bits, first.bits);
+    candidates() = {{first}};
+    const auto best = SearchTestAccess::search_root_window(worker, 1, 1, -scores::inf, scores::inf);
+    ASSERT_TRUE(best);
+
+    position().make(second);
+    tt.store(tt.probe(position().tt_key(), 1), NULL_MOVE, -best->value, 0, TTBound::LowerBound);
+    position().unmake();
+    candidates() = {{first}, {second}};
+    const auto tied = SearchTestAccess::search_root_window(worker, 1, 1, -scores::inf, scores::inf);
+    ASSERT_TRUE(tied);
+    EXPECT_EQ(*tied, *best);
+    EXPECT_EQ(candidates()[1].value, best->value - 1);
 }
 
 TEST_F(RootSearchTest, SuppressesOnlyIdenticalProgressReports) {
@@ -211,6 +224,18 @@ TEST_F(RootSearchTest, SuppressesOnlyIdenticalProgressReports) {
 
     EXPECT_EQ(progress_count(1), 3);
     EXPECT_EQ(progress_count(2), 1);
+}
+
+TEST_F(RootSearchTest, CompletedIterationReportsAllNodesEvenWhenPvIsUnchanged) {
+    Board board{board_test::fen::start};
+    load(board, 1);
+    root_search();
+
+    ASSERT_GE(reporter.progress.size(), 2U);
+    const auto last = reporter.progress.size() - 1;
+    EXPECT_EQ(reporter.progress[last], reporter.progress[last - 1]);
+    EXPECT_GT(reporter.progress_nodes[last], reporter.progress_nodes[last - 1]);
+    EXPECT_EQ(reporter.progress_nodes[last], worker.node_count());
 }
 
 TEST_F(RootSearchTest, WidensAspirationWindowAfterFailLowAndFailHigh) {
@@ -258,23 +283,23 @@ TEST_F(RootSearchTest, ReducedAspirationRetryPublishesNominalDepth) {
     ASSERT_TRUE(SearchTestAccess::search_root_depth(worker, 3, -1000));
     EXPECT_TRUE(result().completed);
     EXPECT_EQ(result().depth, 3);
-    EXPECT_EQ(worker.root_snapshot().depth, 3);
 
 #if LATRUNCULI_SEARCH_STATS
     EXPECT_GT(counters().aspiration_fail_highs, 0U);
 #endif
 }
 
-TEST_F(RootSearchTest, StoppedAspirationPreservesLastAcceptedSnapshot) {
+TEST_F(RootSearchTest, StoppedAspirationPreservesLastAcceptedResult) {
     Board board{board_test::fen::start};
     load(board, 2);
     build_candidates();
     ASSERT_TRUE(SearchTestAccess::search_root_depth(worker, 1, eval::evaluate(position())));
-    const RootLine accepted = worker.root_snapshot();
+    const RootLine accepted = result();
 
     SearchThreadTestAccess::request_stop(thread);
+    EXPECT_FALSE(SearchTestAccess::search_root_window(worker, 2, 2, -scores::inf, scores::inf));
     EXPECT_FALSE(SearchTestAccess::search_root_depth(worker, 2, accepted.value));
-    EXPECT_EQ(worker.root_snapshot(), accepted);
+    EXPECT_EQ(result(), accepted);
     EXPECT_EQ(progress_count(2), 0);
 }
 
@@ -298,13 +323,13 @@ TEST_F(RootSearchTest, HandlesMateInOneCheckmateAndStalemate) {
         SCOPED_TRACE(tc.fen);
         Board board{tc.fen};
         load(board, 2);
-        EXPECT_EQ(worker.search(), tc.value);
+        SearchTestAccess::search(worker);
 
-        const RootLine snapshot = worker.root_snapshot();
-        EXPECT_TRUE(snapshot.completed);
-        EXPECT_EQ(snapshot.value, tc.value);
-        EXPECT_EQ(snapshot.root_move.str(), tc.move);
-        EXPECT_EQ(snapshot.pv.size(), tc.pv_size);
+        const RootLine& accepted = result();
+        EXPECT_TRUE(accepted.completed);
+        EXPECT_EQ(accepted.value, tc.value);
+        EXPECT_EQ(accepted.root_move.str(), tc.move);
+        EXPECT_EQ(accepted.pv.size(), tc.pv_size);
     }
 }
 
@@ -313,8 +338,9 @@ TEST_F(RootSearchTest, TakesLooseRookAtDepthOne) {
     load(board, 1);
 
     const Score static_score = eval::evaluate(board);
-    EXPECT_GT(worker.search(), static_score);
-    EXPECT_EQ(worker.root_snapshot().root_move.str(), "d1e2");
+    SearchTestAccess::search(worker);
+    EXPECT_GT(result().value, static_score);
+    EXPECT_EQ(result().root_move.str(), "d1e2");
 }
 
 TEST_F(RootSearchTest, StoppedSearchPreservesLastCompletedDepth) {
@@ -325,12 +351,12 @@ TEST_F(RootSearchTest, StoppedSearchPreservesLastCompletedDepth) {
     SearchThreadTestAccess::start_search(thread, board, limits);
     SearchThreadTestAccess::wait_for_idle(thread);
 
-    const RootLine snapshot = worker.root_snapshot();
-    ASSERT_TRUE(snapshot.has_completed_depth());
-    EXPECT_TRUE(snapshot.usable_root_move());
-    EXPECT_LT(snapshot.depth, limits.depth);
-    ASSERT_FALSE(snapshot.pv.empty());
-    EXPECT_EQ(snapshot.pv.front(), snapshot.root_move);
+    const RootLine& accepted = result();
+    ASSERT_TRUE(accepted.has_completed_depth());
+    EXPECT_TRUE(accepted.usable_root_move());
+    EXPECT_LT(accepted.depth, limits.depth);
+    ASSERT_FALSE(accepted.pv.empty());
+    EXPECT_EQ(accepted.pv.front(), accepted.root_move);
 }
 
 } // namespace search

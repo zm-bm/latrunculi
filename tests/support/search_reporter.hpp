@@ -9,9 +9,9 @@
 
 class RecordingSearchReporter final : public search::Reporter {
 public:
-    void report_progress(const search::RootLine& line, const Board&, NodeCount, Milliseconds)
-        override {
+    void report_progress(const search::RootLine& line, NodeCount nodes, Milliseconds) override {
         progress.push_back(line);
+        progress_nodes.push_back(nodes);
     }
 
     void report_best_move(Move move) override { best_moves.push_back(move); }
@@ -20,11 +20,13 @@ public:
 
     void clear() {
         progress.clear();
+        progress_nodes.clear();
         best_moves.clear();
         diagnostics.clear();
     }
 
     std::vector<search::RootLine> progress;
+    std::vector<NodeCount> progress_nodes;
     std::vector<Move> best_moves;
     std::vector<std::string> diagnostics;
 };

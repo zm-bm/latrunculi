@@ -48,6 +48,14 @@ inline constexpr char max_halfmove_long_fullmove[] = "4k3/8/8/8/8/8/8/4K3 w - - 
 
 namespace board_test {
 
+// One reversible cycle from fen::repetition_cycle.
+inline void complete_repetition_cycle(Board& board) {
+    board.make(Move(E6, F5));
+    board.make(Move(H7, G8));
+    board.make(Move(F5, E6));
+    board.make(Move(G8, H7));
+}
+
 // Keep raw-generation expectations independent of the legal stream's filtering.
 inline std::vector<Move> pseudo_legal_moves(const Board& board) {
     std::vector<Move> moves;

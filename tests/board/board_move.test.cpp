@@ -28,7 +28,7 @@ void expect_move_round_trip(std::string_view before, Move move, std::string_view
     board.make(move);
     EXPECT_EQ(board.to_fen(), after);
     EXPECT_EQ(board.key(), board.recompute_key());
-    board_test::expect_base_terms_consistent(board);
+    board_test::expect_neural_state_consistent(board);
 
     board.unmake();
     board_test::expect_same_board_snapshot(board, before_snapshot);
@@ -46,7 +46,7 @@ TEST(BoardMoveTest, MakesAndUnmakesOrdinaryMovesInLifoOrder) {
     board.make(first);
     EXPECT_EQ(board.to_fen(), "rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - 1 1");
     EXPECT_EQ(board.key(), board.recompute_key());
-    board_test::expect_base_terms_consistent(board);
+    board_test::expect_neural_state_consistent(board);
     EXPECT_TRUE(board.can_unmake());
     EXPECT_EQ(board.previous_move(), first);
     const auto after_first = board_test::snapshot_board(board);
@@ -55,7 +55,7 @@ TEST(BoardMoveTest, MakesAndUnmakesOrdinaryMovesInLifoOrder) {
     board.make(second);
     EXPECT_EQ(board.previous_move(), second);
     EXPECT_EQ(board.key(), board.recompute_key());
-    board_test::expect_base_terms_consistent(board);
+    board_test::expect_neural_state_consistent(board);
 
     board.unmake();
     board_test::expect_same_board_snapshot(board, after_first);
@@ -68,6 +68,52 @@ TEST(BoardMoveTest, MakesAndUnmakesCapture) {
     expect_move_round_trip(board_test::fen::perft_position_2,
                            Move(E2, A6),
                            "r3k2r/p1ppqpb1/Bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPB1PPP/R3K2R b KQkq - 0 1");
+}
+
+TEST(BoardMoveTest, SaturatesHalfmoveClockAndRestoresItOnUnmake) {
+    Board board("7k/8/8/8/8/8/R7/K7 b - - 254 1");
+    const auto root = board_test::snapshot_board(board);
+
+    board.make(Move(H8, G8));
+    EXPECT_EQ(board.halfmove_clock(), 255);
+    const auto at_limit = board_test::snapshot_board(board);
+
+    board.make(Move(A1, B1));
+    EXPECT_EQ(board.halfmove_clock(), 255);
+    EXPECT_TRUE(board.is_draw());
+    EXPECT_EQ(board.tt_key(), Board(board.to_fen()).tt_key());
+    board_test::expect_neural_state_consistent(board);
+
+    board.unmake();
+    board_test::expect_same_board_snapshot(board, at_limit);
+
+    board.make_null();
+    EXPECT_EQ(board.halfmove_clock(), 255);
+    EXPECT_EQ(board.fullmove_number(), 2);
+    EXPECT_TRUE(board.is_draw());
+    board.unmake_null();
+    board_test::expect_same_board_snapshot(board, at_limit);
+
+    board.unmake();
+    board_test::expect_same_board_snapshot(board, root);
+}
+
+TEST(BoardMoveTest, ResetsSaturatedHalfmoveClockOnPawnMovesAndCaptures) {
+    expect_move_round_trip("7k/8/8/8/8/8/P7/K7 w - - 255 1",
+                           Move(A2, A3),
+                           "7k/8/8/8/8/P7/8/K7 b - - 0 1");
+    expect_move_round_trip("7k/8/8/8/r7/8/R7/K7 w - - 255 1",
+                           Move(A2, A4),
+                           "7k/8/8/8/R7/8/8/K7 b - - 0 1");
+}
+
+TEST(BoardMoveTest, AdvancesLargeFullmoveNumbersAndRestoresThemOnUnmake) {
+    expect_move_round_trip("7k/8/8/8/8/8/8/K7 b - - 255 1073741824",
+                           Move(H8, G8),
+                           "6k1/8/8/8/8/8/8/K7 w - - 255 1073741825");
+    expect_move_round_trip("7k/8/8/8/8/8/8/K7 b - - 0 2147483647",
+                           Move(H8, G8),
+                           "6k1/8/8/8/8/8/8/K7 w - - 1 2147483648");
 }
 
 TEST(BoardMoveTest, UpdatesCastlingRights) {
@@ -130,7 +176,7 @@ TEST(BoardMoveTest, DoublePushUpdatesEnPassantState) {
         EXPECT_EQ(board.legal_enpassant_target(), test.legal_enpassant_target);
         EXPECT_EQ(board.to_fen(), test.after);
         EXPECT_EQ(board.key(), board.recompute_key());
-        board_test::expect_base_terms_consistent(board);
+        board_test::expect_neural_state_consistent(board);
 
         board.unmake();
         board_test::expect_same_board_snapshot(board, before);
@@ -145,7 +191,7 @@ TEST(BoardMoveTest, MakesAndUnmakesEnPassantCapture) {
     EXPECT_EQ(board.to_fen(), "4k3/8/8/8/8/p7/8/4K3 w - - 0 2");
     EXPECT_EQ(board.legal_enpassant_target(), INVALID);
     EXPECT_EQ(board.key(), board.recompute_key());
-    board_test::expect_base_terms_consistent(board);
+    board_test::expect_neural_state_consistent(board);
 
     board.unmake();
     board_test::expect_same_board_snapshot(board, before);
@@ -213,8 +259,7 @@ TEST(BoardMoveTest, MakesAndUnmakesNullMove) {
         board.make_null();
 
         EXPECT_EQ(board.occupancy(), before.occupancy);
-        EXPECT_EQ(board.base_terms(), before.base_terms);
-        board_test::expect_base_terms_consistent(board);
+        board_test::expect_neural_state_consistent(board);
         EXPECT_EQ(board.side_to_move(), ~side_to_move);
         EXPECT_EQ(+board.halfmove_clock(), +halfmove_clock + 1);
         EXPECT_EQ(board.fullmove_number(), fullmove_number);

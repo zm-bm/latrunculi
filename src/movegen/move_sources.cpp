@@ -6,9 +6,10 @@
 #include <utility>
 
 #include "board/board.hpp"
-#include "board/see_values.hpp"
+#include "board/material_values.hpp"
 #include "movegen/generator.hpp"
 #include "search/history.hpp"
+#include "search/parameters.hpp"
 
 namespace movegen {
 
@@ -21,15 +22,14 @@ namespace {
 
 constexpr int EvasionCaptureScoreBase = 1 << 22;
 constexpr int PromotionScore = 1 << 28;
-constexpr int CaptureVictimWeight = 7;
-constexpr int CaptureMaterialOffset = see::piece_value(QUEEN);
-constexpr int CaptureHistoryDivisor = 16;
 static_assert(History::QuietMaxScore < EvasionCaptureScoreBase);
-static_assert(see::piece_value(PAWN) == 100, "Capture history uses pawn=100 exchange units");
+static_assert(material::piece_values[PAWN] == 100, "Capture history uses pawn=100 exchange units");
 
 // Fixed-price material score shared by captures and capture evasions.
-constexpr int capture_material_score(int victim_value, int attacker_value) {
-    return CaptureVictimWeight * victim_value + CaptureMaterialOffset - attacker_value;
+int capture_material_score(int victim_value, int attacker_value) {
+    return search::parameters.capture_victim_weight * victim_value
+        + search::parameters.piece_values[QUEEN]
+        - attacker_value;
 }
 
 int score_evasion(const Board& board,
@@ -40,8 +40,8 @@ int score_evasion(const Board& board,
     if (move.type() == MOVE_PROM)
         return PromotionScore;
     if (board.is_capture(move)) {
-        const int victim_value = see::piece_value(board.captured_piece_type(move));
-        const int attacker_value = see::piece_value(moving_piece);
+        const int victim_value = search::parameters.piece_values[board.captured_piece_type(move)];
+        const int attacker_value = search::parameters.piece_values[moving_piece];
         return EvasionCaptureScoreBase + capture_material_score(victim_value, attacker_value);
     }
     return history.base_quiet_score(side, move);
@@ -63,13 +63,13 @@ NoisyScore score_noisy(const Board& board,
         return {.score = PromotionScore, .see_threshold = 0};
 
     const PieceType victim = board.captured_piece_type(move);
-    const int victim_value = see::piece_value(victim);
-    const int attacker_value = see::piece_value(moving_piece);
+    const int victim_value = search::parameters.piece_values[victim];
+    const int attacker_value = search::parameters.piece_values[moving_piece];
     const int raw_history =
         history.capture_score(board.side_to_move(), moving_piece, move.to(), victim);
-    const int scaled_history = raw_history / CaptureHistoryDivisor;
-    const int score =
-        capture_material_score(victim_value, attacker_value) + CaptureVictimWeight * scaled_history;
+    const int scaled_history = raw_history / search::parameters.capture_history_divisor;
+    const int score = capture_material_score(victim_value, attacker_value)
+        + search::parameters.capture_victim_weight * scaled_history;
     NoisyScore result{
         .score = score,
         .see_threshold = 0,
@@ -285,7 +285,8 @@ Move MoveSource<MovePolicy::MainSearch>::next_candidate() {
                 [[fallthrough]];
             case Stage::EarlyNoisy: {
                 const Move move = candidates.take_noisy([this](Move move, int see_threshold) {
-                    return move.type() == MOVE_PROM || board.see(move, see_threshold);
+                    return move.type() == MOVE_PROM
+                        || board.see_ge(move, see_threshold, search::parameters.piece_values);
                 });
                 if (!move.is_null())
                     return move;
@@ -373,7 +374,8 @@ Move MoveSource<MovePolicy::Quiescence>::next_candidate() {
                 [[fallthrough]];
             case Stage::Noisy: {
                 const Move move = candidates.take_noisy([this](Move move, int) {
-                    return move.type() == MOVE_PROM || board.see(move, 0);
+                    return move.type() == MOVE_PROM
+                        || board.see_ge(move, 0, search::parameters.piece_values);
                 });
                 if (!move.is_null())
                     return move;

@@ -1,10 +1,9 @@
 #include "uci/writer.hpp"
 
+#include <cassert>
 #include <cstdlib>
 #include <format>
 
-#include "board/board.hpp"
-#include "board/notation.hpp"
 #include "core/constants.hpp"
 #include "search/search_state.hpp"
 #include "uci/options.hpp"
@@ -19,7 +18,8 @@ std::string format_score(Score score) {
         int mate_in_n = (mate_distance + 1) / 2;
         return "mate " + std::to_string(mate_in_n * (score > 0 ? 1 : -1));
     }
-    return "cp " + std::to_string(score);
+    // Stockfish 12's internal scale uses 208 units per nominal endgame pawn.
+    return "cp " + std::to_string(score * 100 / 208);
 }
 
 std::string format_nps(NodeCount nodes, Milliseconds time) {
@@ -28,33 +28,26 @@ std::string format_nps(NodeCount nodes, Milliseconds time) {
     return std::to_string(nps);
 }
 
-std::string format_root_pv(const search::RootLine& line, const Board& root_board) {
-    if (!line.usable_root_move() || line.pv.empty() || line.pv.front() != line.root_move)
+std::string format_root_pv(const search::RootLine& line) {
+    if (!line.usable_root_move() || line.pv.empty())
         return "";
 
-    Board pv_board(root_board);
+    assert(line.pv.front() == line.root_move);
 
     std::string pv;
     for (int i = 0; i < line.pv.size(); ++i) {
         const Move move = line.pv.move_at(i);
-        if (!pv_board.is_legal_move(move))
-            return "";
+        assert(!move.is_null());
 
         if (!pv.empty())
             pv += ' ';
         pv += move.str();
-
-        if (i + 1 < line.pv.size())
-            pv_board.make(move);
     }
 
     return pv;
 }
 
-std::string format_search_info(const search::RootLine& line,
-                               const Board& root_board,
-                               NodeCount nodes,
-                               Milliseconds time) {
+std::string format_search_info(const search::RootLine& line, NodeCount nodes, Milliseconds time) {
     std::string info = std::format(
         "info depth {} score {} nodes {} time {} nps {}",
         line.depth,
@@ -63,7 +56,7 @@ std::string format_search_info(const search::RootLine& line,
         time.count(),
         format_nps(nodes, time));
 
-    const std::string pv = format_root_pv(line, root_board);
+    const std::string pv = format_root_pv(line);
     if (!pv.empty())
         info += " pv " + pv;
 
@@ -74,39 +67,13 @@ std::string format_uci_move(Move move) {
     return move.is_null() ? "0000" : move.str();
 }
 
-std::string format_option(std::string_view name, const SpinOption& opt) {
-    return std::format(
-        "option name {} type spin default {} min {} max {}",
-        name,
-        opt.default_value,
-        opt.min_value,
-        opt.max_value);
-}
-
-std::string format_option(std::string_view name, const CheckOption& opt) {
-    return std::format("option name {} type check default {}",
-                       name,
-                       opt.default_value ? "true" : "false");
-}
-
-std::string format_option(std::string_view name, const ButtonOption&) {
-    return std::format("option name {} type button", name);
-}
-
-std::string format_identification(const Options& options) {
+std::string format_identification() {
     return std::format(
         "id name Latrunculi {}\n"
         "id author Eric VanderHelm\n"
-        "{}\n"
-        "{}\n"
-        "{}\n"
-        "{}\n"
-        "uciok",
+        "{}uciok",
         engine::version,
-        format_option("Hash", options.hash),
-        format_option("Clear Hash", options.clear_hash),
-        format_option("Threads", options.threads),
-        format_option("Ponder", options.ponder));
+        option_declarations());
 }
 
 std::string format_bestmove(Move move) {
@@ -156,8 +123,8 @@ Available commands:
     write_line(diagnostics, format_str);
 }
 
-void Writer::identify(const Options& options) const {
-    const std::string text = format_identification(options);
+void Writer::identify() const {
+    const std::string text = format_identification();
     write_line(output, text);
 }
 
@@ -165,11 +132,8 @@ void Writer::ready() const {
     write_line(output, "readyok");
 }
 
-void Writer::report_progress(const search::RootLine& line,
-                             const Board& root_board,
-                             NodeCount nodes,
-                             Milliseconds time) {
-    const std::string text = format_search_info(line, root_board, nodes, time);
+void Writer::report_progress(const search::RootLine& line, NodeCount nodes, Milliseconds time) {
+    const std::string text = format_search_info(line, nodes, time);
     write_line(output, text);
 }
 

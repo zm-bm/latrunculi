@@ -49,20 +49,26 @@ std::size_t TranspositionTable::capacity_mb() const noexcept {
     return cluster_count * sizeof(TTCluster) / bytes_per_mb;
 }
 
-TTProbe TranspositionTable::probe(PositionKey tt_key) const {
+TTProbe TranspositionTable::probe(PositionKey tt_key, int ply) const {
     TTCluster& cluster = clusters[cluster_index(tt_key)];
     const auto tag = std::uint16_t(tt_key);
     TTProbe result;
-    result.writer.slot = &cluster.entries[0];
+    result.slot = &cluster.entries[0];
+    result.key_tag = tag;
+    result.ply = ply;
 
     int lowest_replacement_value = std::numeric_limits<int>::max();
 
     for (TTEntry& entry : cluster.entries) {
         if (entry.key_tag.load(std::memory_order_relaxed) == tag) {
-            const auto record = load_record(entry);
+            auto record = load_record(entry);
             if (record.is_valid()) {
+                if (record.score >= scores::tt_mate_bound)
+                    record.score -= ply;
+                else if (record.score <= -scores::tt_mate_bound)
+                    record.score += ply;
                 result.record = record;
-                result.writer.slot = &entry;
+                result.slot = &entry;
                 return result;
             }
         }
@@ -76,46 +82,33 @@ TTProbe TranspositionTable::probe(PositionKey tt_key) const {
             : std::numeric_limits<int>::min();
         if (replacement_value < lowest_replacement_value) {
             lowest_replacement_value = replacement_value;
-            result.writer.slot = &entry;
+            result.slot = &entry;
         }
     }
     return result;
 }
 
 void TranspositionTable::store(
-    PositionKey tt_key,
+    const TTProbe& probe,
     Move move,
     Score score,
     int depth,
     TTBound bound,
-    int ply,
     Score static_eval) {
-    store(probe(tt_key).writer, tt_key, move, score, depth, bound, ply, static_eval);
-}
-
-void TranspositionTable::store(
-    TTWriter writer,
-    PositionKey tt_key,
-    Move move,
-    Score score,
-    int depth,
-    TTBound bound,
-    int ply,
-    Score static_eval) {
-    assert(writer.slot);
+    assert(probe.slot);
     assert(depth >= 0 && depth <= engine::max_search_depth);
     if (bound != TTBound::Exact && bound != TTBound::LowerBound && bound != TTBound::UpperBound)
         return;
 
     if (score >= scores::tt_mate_bound)
-        score += ply;
+        score += probe.ply;
     else if (score <= -scores::tt_mate_bound)
-        score -= ply;
+        score -= probe.ply;
     assert(score >= std::numeric_limits<std::int16_t>::min()
            && score <= std::numeric_limits<std::int16_t>::max());
 
-    TTEntry& entry = *writer.slot;
-    const auto tag = std::uint16_t(tt_key);
+    TTEntry& entry = *probe.slot;
+    const auto tag = probe.key_tag;
     // Recursive search or another worker may have replaced the selected slot.
     const bool same_tag = entry.key_tag.load(std::memory_order_relaxed) == tag;
     const auto metadata = entry.metadata.load(std::memory_order_relaxed);

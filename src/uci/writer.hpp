@@ -8,11 +8,7 @@
 #include "core/types.hpp"
 #include "search/reporter.hpp"
 
-class Board;
-
 namespace uci {
-
-struct Options;
 
 // UCI stdout writer and diagnostic stderr writer.
 class Writer final : public search::Reporter {
@@ -26,16 +22,13 @@ public:
     Writer& operator=(Writer&&) = delete;
 
     void help() const;
-    void identify(const Options& options) const;
+    void identify() const;
     void ready() const;
     void info_string(std::string_view str) const;
     void diagnostic_line(std::string_view text) const;
     void diagnostic_text(std::string_view text) const;
 
-    void report_progress(const search::RootLine& line,
-                         const Board& root_board,
-                         NodeCount nodes,
-                         Milliseconds time) override;
+    void report_progress(const search::RootLine& line, NodeCount nodes, Milliseconds time) override;
     void report_best_move(Move move) override;
     void report_diagnostic(std::string_view text) override;
 

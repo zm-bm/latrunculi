@@ -55,11 +55,6 @@ constexpr Square make(const File file, const Rank rank) {
     return static_cast<Square>((rank << 3) + file);
 }
 
-// Maps sq to the same relative square from color c's side.
-constexpr Square relative(const Square sq, const Color c) {
-    return static_cast<Square>(sq ^ ((c - 1) & 63));
-}
-
 // Extracts the zero-based rank from the square encoding.
 constexpr Rank rank_of(const Square square) {
     return static_cast<Rank>(square >> 3);
@@ -75,32 +70,10 @@ constexpr Rank relative_rank(const Square square, const Color color) {
     return static_cast<Rank>(rank_of(square) ^ (~color * 7));
 }
 
-// Compile-time builders for the distance, collinear, and between lookup tables.
+// Compile-time builders for the collinear and between lookup tables.
 namespace tables {
 
-using SquareDistanceTable = std::array<std::array<std::uint8_t, N_SQUARES>, N_SQUARES>;
 using SquareMaskTable = std::array<std::array<Bitboard, N_SQUARES>, N_SQUARES>;
-
-// Chebyshev distance value for one square pair.
-constexpr std::uint8_t distance_value(Square sq1, Square sq2) {
-    const int file_diff = file_of(sq1) - file_of(sq2);
-    const int rank_diff = rank_of(sq1) - rank_of(sq2);
-
-    const std::uint8_t file_distance = std::uint8_t(file_diff < 0 ? -file_diff : file_diff);
-    const std::uint8_t rank_distance = std::uint8_t(rank_diff < 0 ? -rank_diff : rank_diff);
-
-    return (file_distance > rank_distance) ? file_distance : rank_distance;
-}
-
-// Builds all pairwise king-move distances.
-constexpr SquareDistanceTable make_distance_table() {
-    SquareDistanceTable table = {};
-    for (int sq1 = A1; sq1 < N_SQUARES; ++sq1) {
-        for (int sq2 = A1; sq2 < N_SQUARES; ++sq2)
-            table[sq1][sq2] = distance_value(Square(sq1), Square(sq2));
-    }
-    return table;
-}
 
 // Extends a rank/file/diagonal ray in both table-builder directions.
 constexpr Bitboard collinear_helper(int file, int rank, int file_delta, int rank_delta) {
@@ -181,16 +154,10 @@ constexpr SquareMaskTable make_between_table() {
 }
 
 // Precomputed geometry tables for constant-time square queries.
-constexpr SquareDistanceTable distance_table = make_distance_table();
 constexpr SquareMaskTable collinear_table = make_collinear_table();
 constexpr SquareMaskTable between_table = make_between_table();
 
 } // namespace tables
-
-// Chebyshev distance: the number of king moves between two squares.
-constexpr int distance(const Square sq1, const Square sq2) {
-    return tables::distance_table[sq1][sq2];
-}
 
 // Bitboard containing the full rank, file, or diagonal shared by two squares.
 constexpr Bitboard collinear(const Square sq1, const Square sq2) {

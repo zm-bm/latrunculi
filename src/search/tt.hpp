@@ -50,18 +50,18 @@ static_assert(std::atomic<std::uint8_t>::is_always_lock_free);
 
 inline constexpr std::uint8_t tt_generation_mask = 31;
 
-// Detached copy of the fields observed by a probe.
+// Detached snapshot; mate scores are adjusted to the probing ply.
 struct TTRecord {
     // Reserve the top signed 16-bit value for an unavailable static evaluation. Values outside the
     // cacheable domain are stored as unavailable and calculated again on a later hit.
     static constexpr std::int16_t no_static_eval = std::numeric_limits<std::int16_t>::max();
 
+    Score score = 0;
     Move move = NULL_MOVE;
-    std::int16_t score = 0;
+    std::int16_t static_eval = no_static_eval;
     std::uint8_t depth = 0;
     std::uint8_t generation = 0;
     TTBound bound = TTBound::None;
-    std::int16_t static_eval = no_static_eval;
 
     [[nodiscard]]
     bool is_valid() const noexcept {
@@ -77,11 +77,9 @@ struct TTRecord {
     bool has_static_eval() const noexcept {
         return static_eval != no_static_eval;
     }
-    Score score_at_ply(int ply) const noexcept;
     [[nodiscard]]
-    bool can_cutoff(Score adjusted_score, int search_depth, Score alpha, Score beta) const noexcept;
+    bool can_cutoff(int search_depth, Score alpha, Score beta) const noexcept;
 };
-static_assert(sizeof(TTRecord) == 10);
 
 struct alignas(32) TTCluster {
     static constexpr int size = 3;
@@ -92,17 +90,16 @@ struct alignas(32) TTCluster {
 static_assert(sizeof(TTCluster) == 32);
 static_assert(alignof(TTCluster) == 32);
 
-// A slot selected by probe, not a reservation. Use it only with the same table and TT key.
-// A default writer has no slot; resize or destruction invalidates the table's writers.
-class TTWriter {
-    friend class TranspositionTable;
-    TTEntry* slot = nullptr;
-};
-
-// A miss has no record but still supplies a writer for a subsequent store.
+// A snapshot and selected slot, not a reservation. A miss still permits a subsequent store.
+// Use only with the same table; resize or destruction invalidates its probes.
 struct TTProbe {
     std::optional<TTRecord> record;
-    TTWriter writer;
+
+private:
+    friend class TranspositionTable;
+    TTEntry* slot = nullptr;
+    std::uint16_t key_tag = 0;
+    int ply = 0;
 };
 
 // Concurrent probes/stores use short tags: a hit does not establish full-key identity.
@@ -113,26 +110,15 @@ public:
 
     void prefetch(PositionKey tt_key) const noexcept;
     [[nodiscard]]
-    TTProbe probe(PositionKey tt_key) const;
+    TTProbe probe(PositionKey tt_key, int ply) const;
 
     // Rechecks the selected slot after recursive/concurrent stores. Scores are root-relative;
-    // mate scores are normalized using ply before storage.
-    void store(TTWriter writer,
-               PositionKey tt_key,
+    // mate scores are normalized using the probe's ply before storage.
+    void store(const TTProbe& probe,
                Move move,
                Score score,
                int depth,
                TTBound bound,
-               int ply,
-               Score static_eval = TTRecord::no_static_eval);
-
-    // Select a writer immediately when the caller has no retained probe.
-    void store(PositionKey tt_key,
-               Move move,
-               Score score,
-               int depth,
-               TTBound bound,
-               int ply,
                Score static_eval = TTRecord::no_static_eval);
 
     void resize(size_t megabytes);
@@ -183,19 +169,7 @@ inline void prefetch_child_tt(PositionKey tt_key) noexcept {
     tt.prefetch(tt_key);
 }
 
-// Convert a stored current-position mate score back into a root-relative search score.
-inline Score TTRecord::score_at_ply(int ply) const noexcept {
-    const Score value = score;
-
-    if (value >= scores::tt_mate_bound)
-        return value - ply;
-    if (value <= -scores::tt_mate_bound)
-        return value + ply;
-    return value;
-}
-
-inline bool TTRecord::can_cutoff(Score adjusted_score, int search_depth, Score alpha, Score beta)
-    const noexcept {
+inline bool TTRecord::can_cutoff(int search_depth, Score alpha, Score beta) const noexcept {
     assert(search_depth >= 0 && search_depth <= engine::max_search_ply);
 
     if (int(depth) < search_depth)
@@ -203,8 +177,8 @@ inline bool TTRecord::can_cutoff(Score adjusted_score, int search_depth, Score a
 
     switch (bound) {
         case TTBound::Exact:      return true;
-        case TTBound::LowerBound: return adjusted_score >= beta;
-        case TTBound::UpperBound: return adjusted_score <= alpha;
+        case TTBound::LowerBound: return score >= beta;
+        case TTBound::UpperBound: return score <= alpha;
         case TTBound::None:       return false;
     }
 

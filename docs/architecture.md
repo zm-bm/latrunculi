@@ -1,113 +1,59 @@
 # Architecture
 
-Latrunculi is a C++23 UCI chess engine with bitboard move generation,
-handcrafted evaluation, and multithreaded principal variation search (PVS).
-
 ## Source layout
 
-| Directory | What you'll find |
+| Directory | Responsibility |
 | --- | --- |
 | [core](../src/core/) | Chess types, bitboards, and attack tables |
-| [board](../src/board/) | Position state, make/unmake, rules, FEN, and notation |
-| [movegen](../src/movegen/) | Pseudo-legal move generation and perft |
-| [eval](../src/eval/) | Static evaluation, weights, and tuning features |
-| [search](../src/search/) | Search, move ordering, the transposition table, limits, and threads |
+| [board](../src/board/) | Position state, move history, rules, and notation |
+| [movegen](../src/movegen/) | Move generation, staged move ordering, and perft |
+| [eval](../src/eval/) | Network loading, accumulators, and inference |
+| [search](../src/search/) | Search, learned move ordering, limits, threads, and the transposition table |
 | [uci](../src/uci/) | GUI commands, engine options, and search output |
-| [cli](../src/cli/) | Command-line entry point, benchmark, and feature export |
+| [cli](../src/cli/) | Command-line entry point and built-in benchmark |
 
 ## Positions and moves
 
-[Board](../src/board/board.hpp) stores the position and the history needed
-to undo moves.
+`Board` owns the position and move history and handles special moves and draw
+rules. Making a move updates the position, hash, and evaluation state; unmaking
+restores the parent state.
 
-- Pieces are stored in bitboards and an array indexed by square.
-- Sliding-piece attacks use PEXT or
-  [magic bitboard](https://chessprogramming.org/Magic_Bitboards) tables in
-  [attacks_sliding.cpp](../src/core/attacks_sliding.cpp), selected at build time.
-- Make/unmake uses a stack of saved states, updating the Zobrist key and
-  cached evaluation terms as pieces move.
-- `Board` also handles castling, en passant, and draw detection.
-
-[Generator](../src/movegen/generator.hpp) produces pseudo-legal moves,
-and `Board` checks their legality. Search and perft use the same move
-generation and make/unmake code.
+`Generator` produces pseudo-legal moves, and `Board` checks their legality.
+Search and perft share legal move traversal and make/unmake code.
 
 ## Evaluation
 
-The handcrafted [Evaluator](../src/eval/evaluation.cpp) uses tunable weights:
+NNUE weights are loaded once at startup and shared unchanged by all workers.
+`Board` owns and incrementally updates the evaluation accumulators. The evaluator
+combines these with the shared weights to produce a score for the side to move.
 
-- `Board` keeps material and piece-square scores up to date during make/unmake.
-- The evaluator adds scores for pawn structure, piece activity, mobility,
-  threats, and king safety.
-- [Tapered evaluation](https://chessprogramming.org/Tapered_Eval) blends
-  middlegame and endgame scores based on the remaining non-pawn material.
-- It also applies endgame scaling and a tempo bonus.
+## Search and threading
 
-The same evaluator exports linear features for fitting weights from recorded games.
+The UCI `Engine` owns the GUI's current position and turns `go` commands into
+search requests. `ThreadPool` copies the position and limits to its workers
+and starts the main worker. The command loop remains responsive while search
+runs, including to `stop`.
 
-## Search
-
-[Worker](../src/search/worker.hpp) handles search setup, limits, and results.
-[Root search](../src/search/root_search.cpp) handles iterative deepening and
-aspiration retries. [Recursive search](../src/search/search.cpp) implements
-alpha-beta, quiescence, and singular searches. Singular-search eligibility,
-exclusion, recursion, restoration, and extension or multicut decisions are kept
-together in `alphabeta`, alongside pruning, null-move and late-move reductions,
-stop checks, and learning. Search-policy constants are grouped at the top of `search.cpp`.
-Per-ply state lives in the worker's private `SearchFrame` type, alongside its `NodeType` policy.
-The search uses:
-
-- **Iterative deepening:** Each iteration starts with an
-  [aspiration window](https://chessprogramming.org/Aspiration_Windows) around
-  the previous score. If the result falls outside that window, the search
-  widens it and tries again.
-- **[Principal variation search](https://chessprogramming.org/Principal_Variation_Search):**
-  At PV nodes, the first legal move gets a full alpha-beta window;
-  later moves get a zero-window search and are searched again with the full
-  window if they improve alpha.
-- **Late move reductions:** Search later moves at a lower depth, then repeat
-  at full depth if they improve alpha.
-- **Null-move pruning:** Pass the turn in a reduced-depth search and cut off
-  if the score still reaches beta.
-- **Futility pruning:** Skip non-checking quiet moves at shallow depths when
-  static evaluation plus a margin cannot improve alpha.
-- **Move ordering:** The staged [Moves](../src/movegen/moves.hpp) stream
-  tries the transposition-table move and promising captures, then uses killers,
-  countermoves, and history scores for quiet moves. Capture ordering uses static
-  exchange evaluation (SEE). Each worker owns a [History](../src/search/history.hpp),
-  which supplies shared `OrderingContext` snapshots. Per-node
-  [HistoryLearning](../src/search/history_learning.hpp) updates that history from
-  searched-move outcomes.
-- **Quiescence:** At the depth limit, search continues through SEE-filtered
-  captures and promotions, or all legal evasions when in check.
-
-## Parallel search
-
-[ThreadPool](../src/search/thread_pool.hpp) runs a main worker and optional
-helpers as threads in the same process. The UCI [Engine](../src/uci/engine.hpp)
-keeps reading commands while they search, so it can respond to `stop`.
+Each `Worker` has its own board, search frames, root results, and move-ordering
+history. With Lazy SMP, workers search the same root independently and share the
+transposition table. Search deepens iteratively and retains results between
+iterations for interrupted searches.
 
 ```mermaid
 flowchart TD
-    pool["Thread pool"] --> main["Main worker"]
+    gui["GUI"] -->|UCI commands| engine["UCI engine"]
+    engine -->|position and limits| pool["Thread pool"]
+    pool --> main["Main worker"]
     pool --> helpers["Helper workers"]
     main <--> tt["Shared transposition table"]
     helpers <--> tt
+    main -->|progress and result| reporter["Reporter / UCI writer"]
+    reporter --> gui
 ```
 
-The workers use [Lazy SMP](https://chessprogramming.org/Lazy_SMP): each
-searches the same root position with its own `Board`, root lines, and
-move-ordering state, while sharing the transposition table. Helpers stagger
-their search depths to reduce duplicated work. The main worker stops the
-helpers and chooses which result to report.
+The main worker starts and stops helper searches, waits for them to finish, and
+selects the result to publish. Final best-move publication completes before the
+pool becomes idle, so an immediate restart observes a completed search.
 
-Results go through the [Reporter](../src/search/reporter.hpp) interface.
-[Writer](../src/uci/writer.hpp) implements it for UCI output; benchmarks and
-tests use their own reporters.
-
-## Tests and tools
-
-The [test suite](../tests/) includes unit tests organized by module and
-randomized stress tests. The [scripts guide](scripts.md)
-covers search benchmarks and UCI inspection. Build and test commands are in the
-[development manual](engine-development.md#build-and-test).
+Search reports through the `Reporter` interface. The UCI `Writer` formats those
+reports for the GUI.

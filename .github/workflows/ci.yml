@@ -1,0 +1,135 @@
+name: Correctness
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    name: Engine (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: release-native
+            preset: release-dev
+            options: ""
+          - name: release-generic-tuning
+            preset: release-dev
+            options: >-
+              -DCMAKE_CXX_FLAGS="-march=x86-64 -Wall -Wextra -Wpedantic"
+              -DLATRUNCULI_TUNING=ON
+          - name: asan-ubsan
+            preset: asan-ubsan
+            options: -DLATRUNCULI_TUNING=ON
+          - name: tsan
+            preset: tsan
+            options: -DLATRUNCULI_TUNING=ON
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Configure
+        run: >-
+          cmake --preset ${{ matrix.preset }}
+          -DCMAKE_CXX_COMPILER=g++-14 ${{ matrix.options }}
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }} --parallel 2
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }} --parallel 1
+      - name: Preserve failure logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-${{ matrix.name }}
+          path: build/${{ matrix.preset }}/Testing/Temporary/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  macos:
+    name: Engine (macos-arm64)
+    runs-on: macos-26 # Xcode 26 provides std::jthread for the concurrency tests.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Configure
+        run: >-
+          cmake --preset release-dev -G Ninja
+          -DCMAKE_CXX_COMPILER=/usr/bin/clang++
+          -DCMAKE_CXX_FLAGS="-mcpu=native -Wall -Wextra -Wpedantic"
+      - name: Build
+        run: cmake --build --preset release-dev --parallel 2
+      - name: Test
+        run: ctest --preset release-dev --parallel 1
+      - name: Smoke-test bench
+        run: |
+          set -euo pipefail
+          build/release-dev/latrunculi bench | tee build/release-dev/bench.txt
+          test "$(awk '/^[0-9]+ nodes / {print $1}' build/release-dev/bench.txt)" -gt 0
+      - name: Preserve failure logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-macos-arm64
+          path: |
+            build/release-dev/Testing/Temporary/
+            build/release-dev/bench.txt
+          retention-days: 14
+          if-no-files-found: ignore
+
+  windows:
+    name: Engine (windows-mingw)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: msys2/setup-msys2@cafece8e6baf9247cf9b1bf95097b0b983cc558d # v2.31.0
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - name: Configure
+        run: >-
+          cmake --preset release-dev -G Ninja
+          -DCMAKE_CXX_COMPILER=g++
+      - name: Build
+        run: cmake --build --preset release-dev --parallel 2
+      - name: Test
+        run: ctest --preset release-dev --parallel 1
+      - name: Smoke-test bench
+        run: |
+          set -euo pipefail
+          build/release-dev/latrunculi.exe bench | tee build/release-dev/bench.txt
+          test "$(awk '/^[0-9]+ nodes / {print $1}' build/release-dev/bench.txt)" -gt 0
+      - name: Preserve failure logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-windows
+          path: |
+            build/release-dev/Testing/Temporary/
+            build/release-dev/bench.txt
+          retention-days: 14
+          if-no-files-found: ignore

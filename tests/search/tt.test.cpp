@@ -30,60 +30,46 @@ std::uint64_t cluster_index_for_one_mb_table(PositionKey zkey) {
     return zkey >> one_mb_cluster_shift;
 }
 
-[[nodiscard]]
-std::vector<PositionKey> keys_in_same_one_mb_cluster(PositionKey zkey, size_t count) {
-    const std::uint64_t target_index = cluster_index_for_one_mb_table(zkey);
-    std::vector<PositionKey> keys{zkey};
-
-    for (std::uint64_t offset = 1; keys.size() < count; ++offset) {
-        const PositionKey candidate = zkey + offset;
-        if (cluster_index_for_one_mb_table(candidate) != target_index)
-            break;
-        keys.push_back(candidate);
-    }
-
-    return keys;
-}
-
-void expect_record(PositionKey zkey,
-                   Move expected_move,
-                   int expected_score,
-                   int expected_depth,
-                   TTBound expected_bound,
-                   Score expected_static_eval = TTRecord::no_static_eval) {
-    auto entry = tt.probe(zkey).record;
-    ASSERT_TRUE(entry.has_value());
-    EXPECT_EQ(expected_move, entry->move);
-    EXPECT_EQ(expected_score, entry->score);
-    EXPECT_EQ(expected_depth, entry->depth);
-    EXPECT_EQ(expected_bound, entry->bound);
-    EXPECT_EQ(expected_static_eval, entry->static_eval);
-}
 } // namespace
 
 class TTTest : public ::testing::Test {
 protected:
-    PositionKey key = 0x123456789ABCDEF;
+    TranspositionTable tt;
+    static constexpr PositionKey key = 0x123456789ABCDEF;
+    static constexpr std::array keys{key, key + 1, key + 2, key + 3};
+    static_assert((keys.front() >> one_mb_cluster_shift) == (keys.back() >> one_mb_cluster_shift));
     Move move = Move(Square::A2, Square::A4);
     Score score = 100;
     int depth = 5;
     TTBound bound = TTBound::Exact;
 
-    void SetUp() override { tt.clear(); }
+    void expect_record(PositionKey zkey,
+                       Move expected_move,
+                       int expected_score,
+                       int expected_depth,
+                       TTBound expected_bound,
+                       Score expected_static_eval = TTRecord::no_static_eval) {
+        auto entry = tt.probe(zkey, 0).record;
+        ASSERT_TRUE(entry.has_value());
+        EXPECT_EQ(expected_move, entry->move);
+        EXPECT_EQ(expected_score, entry->score);
+        EXPECT_EQ(expected_depth, entry->depth);
+        EXPECT_EQ(expected_bound, entry->bound);
+        EXPECT_EQ(expected_static_eval, entry->static_eval);
+    }
 };
 
-TEST_F(TTTest, StoreAndProbe) {
-    tt.store(key, move, score, depth, bound, 0);
+TEST_F(TTTest, StoreProbeAndClear) {
+    tt.store(tt.probe(key, 0), move, score, depth, bound);
 
     expect_record(key, move, score, depth, bound);
+    tt.clear();
+    EXPECT_FALSE(tt.probe(key, 0).record);
 }
 
-TEST_F(TTTest, EntryAndClusterStorageShapeRemainsFixed) {
-    EXPECT_EQ(10U, sizeof(TTEntry));
-    EXPECT_EQ(32U, sizeof(TTCluster));
-    EXPECT_EQ(32U, alignof(TTCluster));
-    tt.resize(32);
-    EXPECT_EQ(3'145'728U, tt.entry_count());
+TEST_F(TTTest, DefaultCapacityMatchesEngineConfiguration) {
+    EXPECT_EQ(tt.capacity_mb(), engine::default_hash_mb);
+    EXPECT_EQ(tt.entry_count(), 3'145'728U);
 }
 
 TEST_F(TTTest, StoredFieldBoundariesRoundTrip) {
@@ -98,9 +84,14 @@ TEST_F(TTTest, StoredFieldBoundariesRoundTrip) {
     constexpr TTBound packed_bound = TTBound::UpperBound;
     constexpr Score packed_static_eval = std::numeric_limits<std::int16_t>::min();
 
-    tt.store(key, packed_move, packed_score, packed_depth, packed_bound, 0, packed_static_eval);
+    tt.store(tt.probe(key, 0),
+             packed_move,
+             packed_score,
+             packed_depth,
+             packed_bound,
+             packed_static_eval);
 
-    auto entry = tt.probe(key).record;
+    auto entry = tt.probe(key, 0).record;
     ASSERT_TRUE(entry.has_value());
     EXPECT_EQ(packed_move, entry->move);
     EXPECT_EQ(packed_score, entry->score);
@@ -117,8 +108,15 @@ TEST_F(TTTest, CompleteMetadataDomainRoundTrips) {
     for (int generation = 0; generation <= tt_generation_mask; ++generation) {
         for (int stored_depth = 0; stored_depth <= engine::max_search_depth; ++stored_depth) {
             for (TTBound stored_bound : bounds) {
-                tt.store(key, move, score, stored_depth, stored_bound, 0, -1234);
-                auto entry = tt.probe(key).record;
+                SCOPED_TRACE(
+                    testing::Message()
+                    << generation
+                    << "/"
+                    << stored_depth
+                    << "/"
+                    << int(stored_bound));
+                tt.store(tt.probe(key, 0), move, score, stored_depth, stored_bound, -1234);
+                auto entry = tt.probe(key, 0).record;
                 ASSERT_TRUE(entry.has_value());
                 EXPECT_EQ(stored_depth, entry->depth);
                 EXPECT_EQ(generation, entry->generation);
@@ -134,144 +132,125 @@ TEST_F(TTTest, CompleteMetadataDomainRoundTrips) {
 TEST_F(TTTest, CompleteCacheableStaticEvaluationDomainRoundTrips) {
     for (int value = std::numeric_limits<std::int16_t>::min(); value < TTRecord::no_static_eval;
          ++value) {
-        tt.store(key, move, score, depth, TTBound::Exact, 0, value);
-        auto entry = tt.probe(key).record;
+        tt.store(tt.probe(key, 0), move, score, depth, TTBound::Exact, value);
+        auto entry = tt.probe(key, 0).record;
         ASSERT_TRUE(entry.has_value());
         ASSERT_TRUE(entry->has_static_eval());
-        EXPECT_EQ(value, entry->static_eval);
+        EXPECT_EQ(value, entry->static_eval) << value;
     }
 
     for (Score value : {Score{TTRecord::no_static_eval},
                         Score{std::numeric_limits<std::int16_t>::max()} + 1,
                         Score{std::numeric_limits<std::int16_t>::min()} - 1}) {
         tt.clear();
-        tt.store(key, move, score, depth, TTBound::Exact, 0, value);
-        auto entry = tt.probe(key).record;
+        tt.store(tt.probe(key, 0), move, score, depth, TTBound::Exact, value);
+        auto entry = tt.probe(key, 0).record;
         ASSERT_TRUE(entry.has_value());
         EXPECT_FALSE(entry->has_static_eval());
     }
 }
 
-TEST_F(TTTest, ClearRemovesEntries) {
-    tt.store(key, move, score, depth, bound, 0);
-    tt.clear();
-
-    EXPECT_FALSE(tt.probe(key).record.has_value());
-}
-
 TEST_F(TTTest, MateScoresRoundTripThroughStorage) {
     struct Case {
         Score root_score;
-        int ply;
+        int store_ply;
+        int probe_ply;
         Score stored_score;
+        Score expected_score;
     };
 
-    const std::array cases{
-        Case{.root_score = scores::mate - 5, .ply = 2, .stored_score = scores::mate - 3},
-        Case{.root_score = -scores::mate + 6, .ply = 5, .stored_score = -scores::mate + 1},
+    constexpr Score boundary = scores::tt_mate_bound;
+    constexpr std::array cases{
+        Case{scores::mate - 5, 2, 2, scores::mate - 3, scores::mate - 5},
+        Case{scores::mate - 5, 2, 7, scores::mate - 3, scores::mate - 10},
+        Case{-scores::mate + 6, 5, 5, -scores::mate + 1, -scores::mate + 6},
+        Case{-scores::mate + 6, 5, 1, -scores::mate + 1, -scores::mate + 2},
+        Case{boundary - 1, 7, 4, boundary - 1, boundary - 1},
+        Case{-boundary + 1, 7, 4, -boundary + 1, -boundary + 1},
+        Case{boundary, 3, 5, boundary + 3, boundary - 2},
+        Case{-boundary, 3, 5, -boundary - 3, -boundary + 2},
+        Case{boundary, 0, engine::max_search_ply, boundary, boundary - engine::max_search_ply},
+        Case{-boundary, 0, engine::max_search_ply, -boundary, -boundary + engine::max_search_ply},
     };
 
     for (const auto& tc : cases) {
+        SCOPED_TRACE(::testing::Message()
+                     << tc.root_score
+                     << " at "
+                     << tc.store_ply
+                     << " -> "
+                     << tc.probe_ply);
         tt.clear();
-        tt.store(key, move, tc.root_score, depth, bound, tc.ply);
+        tt.store(tt.probe(key, tc.store_ply), move, tc.root_score, depth, bound);
 
-        auto entry = tt.probe(key).record;
-        ASSERT_TRUE(entry.has_value());
-        EXPECT_EQ(tc.stored_score, entry->score);
-        EXPECT_EQ(tc.root_score, entry->score_at_ply(tc.ply));
+        const auto encoded = tt.probe(key, 0).record;
+        ASSERT_TRUE(encoded.has_value());
+        EXPECT_EQ(tc.stored_score, encoded->score);
+        const auto adjusted = tt.probe(key, tc.probe_ply).record;
+        ASSERT_TRUE(adjusted.has_value());
+        EXPECT_EQ(tc.expected_score, adjusted->score);
     }
 }
 
-TEST_F(TTTest, RecordCanCutoffWithSufficientDepthAndMatchingBound) {
+TEST(TTRecordTest, CutoffRequiresSufficientDepthAndMatchingBound) {
     TTRecord record{
-        .move = move,
-        .score = std::int16_t(score),
+        .score = 100,
         .depth = std::uint8_t{5},
         .generation = 0,
         .bound = TTBound::Exact,
     };
 
-    EXPECT_TRUE(record.can_cutoff(0, 5, -10, 10));
-    EXPECT_FALSE(record.can_cutoff(0, 6, -10, 10));
+    EXPECT_TRUE(record.can_cutoff(5, -10, 10));
+    EXPECT_FALSE(record.can_cutoff(6, -10, 10));
 
     record.bound = TTBound::LowerBound;
-    EXPECT_TRUE(record.can_cutoff(10, 5, -10, 10));
-    EXPECT_FALSE(record.can_cutoff(9, 5, -10, 10));
+    record.score = 10;
+    EXPECT_TRUE(record.can_cutoff(5, -10, 10));
+    record.score = 9;
+    EXPECT_FALSE(record.can_cutoff(5, -10, 10));
 
     record.bound = TTBound::UpperBound;
-    EXPECT_TRUE(record.can_cutoff(-10, 5, -10, 10));
-    EXPECT_FALSE(record.can_cutoff(-9, 5, -10, 10));
+    record.score = -10;
+    EXPECT_TRUE(record.can_cutoff(5, -10, 10));
+    record.score = -9;
+    EXPECT_FALSE(record.can_cutoff(5, -10, 10));
 
     record.bound = TTBound::None;
-    EXPECT_FALSE(record.can_cutoff(0, 5, -10, 10));
+    EXPECT_FALSE(record.can_cutoff(5, -10, 10));
 }
 
-TEST_F(TTTest, BoundForWindowClassifiesSearchResult) {
+TEST(TTRecordTest, BoundForWindowClassifiesSearchResult) {
     EXPECT_EQ(tt_bound_for_window(10, -10, 10), TTBound::LowerBound);
     EXPECT_EQ(tt_bound_for_window(-10, -10, 10), TTBound::UpperBound);
     EXPECT_EQ(tt_bound_for_window(0, -10, 10), TTBound::Exact);
 }
 
-TEST_F(TTTest, ResizeTable) {
-    tt.store(key, move, score, depth, bound, 0);
-    EXPECT_TRUE(tt.probe(key).record.has_value());
-
-    tt.resize(8);
-    EXPECT_FALSE(tt.probe(key).record.has_value());
-
-    tt.store(key, move, score, depth, bound, 0);
-    expect_record(key, move, score, depth, bound);
-}
-
-TEST_F(TTTest, ResizeZeroKeepsUsableTable) {
-    tt.resize(0);
-
-    tt.store(key, move, score, depth, bound, 0);
-    auto entry = tt.probe(key).record;
-
-    ASSERT_TRUE(entry.has_value());
-    EXPECT_EQ(move, entry->move);
-}
-
-TEST_F(TTTest, ResizeRoundsCapacityDownToLargestFittingPowerOfTwo) {
-    struct Case {
-        size_t megabytes;
-        size_t expected_capacity_mb;
-    };
-
-    constexpr std::array cases{
-        Case{.megabytes = 1, .expected_capacity_mb = 1},
-        Case{.megabytes = 2, .expected_capacity_mb = 2},
-        Case{.megabytes = 3, .expected_capacity_mb = 2},
-        Case{.megabytes = 5, .expected_capacity_mb = 4},
-    };
-
-    TranspositionTable table;
-    for (const auto& tc : cases) {
-        SCOPED_TRACE(tc.megabytes);
-        table.resize(tc.megabytes);
-        EXPECT_EQ(tc.expected_capacity_mb, table.capacity_mb());
-    }
-}
-
-TEST_F(TTTest, ResizeAcrossAllocationSizesResetsEntriesAndGeneration) {
+TEST_F(TTTest, ResizeResetsEntriesAndGenerationAtRoundedCapacity) {
     constexpr std::array<PositionKey, 3> keys{
         0x0000000000001234ULL,
         0x8000000000005678ULL,
         0xffffffffffff9abcULL};
 
-    TranspositionTable table;
-    for (std::size_t megabytes : {1U, 2U, 3U, 32U, 0U, 2U}) {
+    for (const auto& [megabytes, capacity] : {
+             std::pair{1U, 1U},
+             {2U, 2U},
+             {3U, 2U},
+             {5U, 4U},
+             {32U, 32U},
+             {0U, 1U},
+             {2U, 2U},
+         }) {
         SCOPED_TRACE(megabytes);
-        table.resize(megabytes);
-        EXPECT_EQ(0, table.current_generation());
-        table.advance_generation();
+        tt.resize(megabytes);
+        EXPECT_EQ(tt.capacity_mb(), capacity);
+        EXPECT_EQ(0, tt.current_generation());
+        tt.advance_generation();
 
         for (PositionKey probe_key : keys) {
-            EXPECT_FALSE(table.probe(probe_key).record.has_value());
-            table.store(probe_key, move, score, depth, bound, 0, -17);
+            EXPECT_FALSE(tt.probe(probe_key, 0).record.has_value());
+            tt.store(tt.probe(probe_key, 0), move, score, depth, bound, -17);
 
-            const auto record = table.probe(probe_key).record;
+            const auto record = tt.probe(probe_key, 0).record;
             ASSERT_TRUE(record.has_value());
             EXPECT_EQ(move, record->move);
             EXPECT_EQ(score, record->score);
@@ -293,42 +272,40 @@ TEST_F(TTTest, ProbeRejectsDifferentTagInSameCluster) {
     ASSERT_NE(std::uint16_t(key1), std::uint16_t(key2));
     ASSERT_EQ(cluster_index_for_one_mb_table(key1), cluster_index_for_one_mb_table(key2));
 
-    tt.store(key1, move, score, depth, bound, 0);
+    tt.store(tt.probe(key1, 0), move, score, depth, bound);
 
-    ASSERT_TRUE(tt.probe(key1).record.has_value());
-    EXPECT_FALSE(tt.probe(key2).record.has_value());
+    ASSERT_TRUE(tt.probe(key1, 0).record.has_value());
+    EXPECT_FALSE(tt.probe(key2, 0).record.has_value());
 }
 
 TEST_F(TTTest, ReplacementBalancesDepthAndWrappedAge) {
     tt.resize(1);
-    const auto keys = keys_in_same_one_mb_cluster(key, 4);
-    ASSERT_EQ(4U, keys.size());
 
     for (int older_depth : {9, 10}) {
         SCOPED_TRACE(older_depth);
         tt.clear();
         for (int generation = 0; generation < tt_generation_mask; ++generation)
             tt.advance_generation();
-        tt.store(keys[0], move, score, older_depth, TTBound::Exact, 0);
+        tt.store(tt.probe(keys[0], 0), move, score, older_depth, TTBound::Exact);
         tt.advance_generation();
         ASSERT_EQ(0, tt.current_generation());
-        tt.store(keys[1], move, score, 5, TTBound::Exact, 0);
-        tt.store(keys[2], move, score, 12, TTBound::Exact, 0);
+        tt.store(tt.probe(keys[1], 0), move, score, 5, TTBound::Exact);
+        tt.store(tt.probe(keys[2], 0), move, score, 12, TTBound::Exact);
 
         // One generation of age offsets four plies of depth; ties keep the first slot.
-        const auto pending = tt.probe(keys[3]);
+        const auto pending = tt.probe(keys[3], 0);
         ASSERT_FALSE(pending.record.has_value());
-        tt.store(pending.writer, keys[3], move, score, 8, TTBound::Exact, 0);
+        tt.store(pending, move, score, 8, TTBound::Exact);
         const std::size_t evicted = older_depth == 9 ? 0 : 1;
         for (std::size_t i = 0; i < keys.size(); ++i)
-            EXPECT_EQ(tt.probe(keys[i]).record.has_value(), i != evicted);
+            EXPECT_EQ(tt.probe(keys[i], 0).record.has_value(), i != evicted);
     }
 }
 
 TEST_F(TTTest, SameKeyNullMoveStorePreservesPreviousMoveAndUpdatesAcceptedFields) {
-    tt.store(key, move, 100, 6, TTBound::Exact, 0, -321);
+    tt.store(tt.probe(key, 0), move, 100, 6, TTBound::Exact, -321);
 
-    tt.store(key, NULL_MOVE, 250, 7, TTBound::LowerBound, 0);
+    tt.store(tt.probe(key, 0), NULL_MOVE, 250, 7, TTBound::LowerBound);
 
     expect_record(key, move, 250, 7, TTBound::LowerBound, -321);
 }
@@ -353,8 +330,8 @@ TEST_F(TTTest, SameKeyReplacementUsesDepthAndBoundQuality) {
     for (const auto& tc : cases) {
         SCOPED_TRACE(tc.name);
         tt.clear();
-        tt.store(key, move, 100, tc.old_depth, tc.old_bound, 0);
-        tt.store(key, new_move, 250, tc.new_depth, tc.new_bound, 0);
+        tt.store(tt.probe(key, 0), move, 100, tc.old_depth, tc.old_bound);
+        tt.store(tt.probe(key, 0), new_move, 250, tc.new_depth, tc.new_bound);
 
         if (tc.replaces)
             expect_record(key, new_move, 250, tc.new_depth, tc.new_bound);
@@ -366,17 +343,14 @@ TEST_F(TTTest, SameKeyReplacementUsesDepthAndBoundQuality) {
 TEST_F(TTTest, DifferentKeyNullMoveReplacementKeepsNullMove) {
     tt.resize(1);
 
-    const auto keys = keys_in_same_one_mb_cluster(key, 4);
-    ASSERT_EQ(4U, keys.size());
-
     const std::array<Move, 3> moves = {Move(A2, A3), Move(B2, B3), Move(C2, C3)};
 
     for (size_t i = 0; i < moves.size(); ++i) {
-        tt.store(keys[i], moves[i], score + int(i), int(i + 1), TTBound::Exact, 0);
-        ASSERT_TRUE(tt.probe(keys[i]).record.has_value());
+        tt.store(tt.probe(keys[i], 0), moves[i], score + int(i), int(i + 1), TTBound::Exact);
+        ASSERT_TRUE(tt.probe(keys[i], 0).record.has_value());
     }
 
-    tt.store(keys[3], NULL_MOVE, 500, 8, TTBound::LowerBound, 0);
+    tt.store(tt.probe(keys[3], 0), NULL_MOVE, 500, 8, TTBound::LowerBound);
 
     expect_record(keys[3], NULL_MOVE, 500, 8, TTBound::LowerBound);
 }
@@ -384,60 +358,42 @@ TEST_F(TTTest, DifferentKeyNullMoveReplacementKeepsNullMove) {
 TEST_F(TTTest, FullClusterReplacementChoosesLowestReplacementScore) {
     tt.resize(1);
 
-    const auto keys = keys_in_same_one_mb_cluster(key, 4);
-    ASSERT_EQ(4U, keys.size());
-
     const std::array<int, 3> depths = {9, 1, 5};
     const std::array<Move, 4> moves = {Move(A2, A3), Move(B2, B3), Move(C2, C3), Move(D2, D3)};
 
     for (size_t i = 0; i < depths.size(); ++i) {
-        tt.store(keys[i], moves[i], score + int(i), depths[i], TTBound::Exact, 0);
-        ASSERT_TRUE(tt.probe(keys[i]).record.has_value());
+        tt.store(tt.probe(keys[i], 0), moves[i], score + int(i), depths[i], TTBound::Exact);
+        ASSERT_TRUE(tt.probe(keys[i], 0).record.has_value());
     }
 
-    tt.store(keys[3], moves[3], 500, 8, TTBound::LowerBound, 0);
+    tt.store(tt.probe(keys[3], 0), moves[3], 500, 8, TTBound::LowerBound);
 
-    EXPECT_TRUE(tt.probe(keys[0]).record.has_value());
-    EXPECT_FALSE(tt.probe(keys[1]).record.has_value());
-    EXPECT_TRUE(tt.probe(keys[2]).record.has_value());
+    EXPECT_TRUE(tt.probe(keys[0], 0).record.has_value());
+    EXPECT_FALSE(tt.probe(keys[1], 0).record.has_value());
+    EXPECT_TRUE(tt.probe(keys[2], 0).record.has_value());
 
     expect_record(keys[3], moves[3], 500, 8, TTBound::LowerBound);
 }
 
 TEST_F(TTTest, ProbeReturnsDetachedRecord) {
-    tt.store(key, move, score, depth, bound, 0);
+    tt.store(tt.probe(key, 0), move, score, depth, bound);
 
-    auto first_probe = tt.probe(key).record;
+    auto first_probe = tt.probe(key, 0).record;
     ASSERT_TRUE(first_probe.has_value());
 
     Move new_move = Move(Square::E2, Square::E4);
     Score new_score = 200;
-    tt.store(key, new_move, new_score, depth + 1, TTBound::LowerBound, 0);
+    tt.store(tt.probe(key, 0), new_move, new_score, depth + 1, TTBound::LowerBound);
 
     EXPECT_EQ(move, first_probe->move);
     EXPECT_EQ(score, first_probe->score);
     EXPECT_EQ(depth, first_probe->depth);
     EXPECT_EQ(bound, first_probe->bound);
 
-    auto second_probe = tt.probe(key).record;
+    auto second_probe = tt.probe(key, 0).record;
     ASSERT_TRUE(second_probe.has_value());
     EXPECT_EQ(new_move, second_probe->move);
     EXPECT_EQ(new_score, second_probe->score);
-}
-
-TEST_F(TTTest, StoreAndProbeRoundTripPublishedGeneration) {
-    tt.advance_generation();
-    tt.advance_generation();
-
-    tt.store(key, move, score, depth, bound, 0);
-    auto entry = tt.probe(key).record;
-
-    ASSERT_TRUE(entry.has_value());
-    EXPECT_EQ(std::uint8_t{2}, entry->generation);
-    EXPECT_EQ(move, entry->move);
-    EXPECT_EQ(score, entry->score);
-    EXPECT_EQ(depth, entry->depth);
-    EXPECT_EQ(bound, entry->bound);
 }
 
 TEST_F(TTTest, InvalidBoundsProbeAsMiss) {
@@ -446,18 +402,18 @@ TEST_F(TTTest, InvalidBoundsProbeAsMiss) {
     for (TTBound invalid_bound : bounds) {
         SCOPED_TRACE(std::to_underlying(invalid_bound));
         tt.clear();
-        tt.store(key, move, score, depth, invalid_bound, 0);
-        EXPECT_FALSE(tt.probe(key).record.has_value());
+        tt.store(tt.probe(key, 0), move, score, depth, invalid_bound);
+        EXPECT_FALSE(tt.probe(key, 0).record.has_value());
     }
 }
 
 TEST_F(TTTest, ZeroTagAndZeroDepthAreValidWhenBoundIsPresent) {
     tt.clear();
-    EXPECT_FALSE(tt.probe(0).record.has_value());
-    tt.store(0, move, score, 0, TTBound::LowerBound, 0);
+    EXPECT_FALSE(tt.probe(0, 0).record.has_value());
+    tt.store(tt.probe(0, 0), move, score, 0, TTBound::LowerBound);
     expect_record(0, move, score, 0, TTBound::LowerBound);
     tt.clear();
-    EXPECT_FALSE(tt.probe(0).record.has_value());
+    EXPECT_FALSE(tt.probe(0, 0).record.has_value());
 }
 
 TEST_F(TTTest, MatchingTagsInTheSameClusterAlias) {
@@ -466,30 +422,30 @@ TEST_F(TTTest, MatchingTagsInTheSameClusterAlias) {
     ASSERT_NE(key, alias);
     ASSERT_EQ(cluster_index_for_one_mb_table(key), cluster_index_for_one_mb_table(alias));
     ASSERT_EQ(std::uint16_t(key), std::uint16_t(alias));
-    tt.store(key, move, score, depth, bound, 0);
+    tt.store(tt.probe(key, 0), move, score, depth, bound);
     expect_record(alias, move, score, depth, bound);
 }
 
-TEST_F(TTTest, WriterRechecksAReplacedSlotBeforePreservingHints) {
+TEST_F(TTTest, ProbeRechecksAReplacedSlotBeforePreservingHints) {
     tt.resize(1);
-    const auto pending = tt.probe(key);
-    tt.store(key + 1, move, 100, 64, TTBound::Exact, 0, 321);
-    tt.store(pending.writer, key, NULL_MOVE, 50, 1, TTBound::LowerBound, 0);
+    const auto pending = tt.probe(key, 0);
+    tt.store(tt.probe(key + 1, 0), move, 100, 64, TTBound::Exact, 321);
+    tt.store(pending, NULL_MOVE, 50, 1, TTBound::LowerBound);
     expect_record(key, NULL_MOVE, 50, 1, TTBound::LowerBound);
 }
 
-TEST_F(TTTest, WriterRechecksAnUpdatedSameTagDepth) {
-    tt.store(key, move, 100, 1, TTBound::Exact, 0);
-    const auto pending = tt.probe(key);
-    tt.store(key, move, 200, 20, TTBound::Exact, 0);
-    tt.store(pending.writer, key, NULL_MOVE, 50, 1, TTBound::LowerBound, 0);
+TEST_F(TTTest, ProbeRechecksAnUpdatedSameTagDepth) {
+    tt.store(tt.probe(key, 0), move, 100, 1, TTBound::Exact);
+    const auto pending = tt.probe(key, 0);
+    tt.store(tt.probe(key, 0), move, 200, 20, TTBound::Exact);
+    tt.store(pending, NULL_MOVE, 50, 1, TTBound::LowerBound);
     expect_record(key, move, 200, 20, TTBound::Exact);
 }
 
 TEST_F(TTTest, AgedBoundCanBeReplacedByAShallowResult) {
-    tt.store(key, move, 100, 64, TTBound::Exact, 0);
+    tt.store(tt.probe(key, 0), move, 100, 64, TTBound::Exact);
     tt.advance_generation();
-    tt.store(key, NULL_MOVE, 50, 1, TTBound::LowerBound, 0);
+    tt.store(tt.probe(key, 0), NULL_MOVE, 50, 1, TTBound::LowerBound);
     expect_record(key, move, 50, 1, TTBound::LowerBound);
 }
 
@@ -506,12 +462,11 @@ TEST_F(TTTest, ConcurrentRecordsContainOnlyStoredFieldValues) {
 
         for (std::size_t i = 0; i < stored_fields.size(); ++i) {
             const auto& initial = stored_fields[i];
-            tt.store(shared_key + (different_keys ? i : 0),
+            tt.store(tt.probe(shared_key + (different_keys ? i : 0), 0),
                      initial.move,
                      initial.score,
                      initial.depth,
                      initial.bound,
-                     0,
                      initial.static_eval);
         }
         constexpr int writer_iterations = 20000;
@@ -526,19 +481,18 @@ TEST_F(TTTest, ConcurrentRecordsContainOnlyStoredFieldValues) {
             const auto& fields = stored_fields[index];
             start_line.arrive_and_wait();
             for (int i = 0; i < writer_iterations; ++i)
-                tt.store(shared_key + (different_keys ? index : 0),
+                tt.store(tt.probe(shared_key + (different_keys ? index : 0), 0),
                          fields.move,
                          fields.score,
                          fields.depth,
                          fields.bound,
-                         0,
                          fields.static_eval);
         };
 
         auto reader = [&]() {
             start_line.arrive_and_wait();
             for (int i = 0; i < reader_iterations; ++i) {
-                auto probe = tt.probe(shared_key + (different_keys ? i % 4 : 0)).record;
+                auto probe = tt.probe(shared_key + (different_keys ? i % 4 : 0), 0).record;
                 if (!probe.has_value()) {
                     miss_count.fetch_add(1, std::memory_order_relaxed);
                     continue;
@@ -579,7 +533,7 @@ TEST_F(TTTest, ConcurrentRecordsContainOnlyStoredFieldValues) {
         EXPECT_EQ(invalid_record_count.load(std::memory_order_relaxed), 0);
 
         // After the concurrent writers stop, establish and check one complete record.
-        tt.store(shared_key, move, score, depth, TTBound::Exact, 0, -123);
+        tt.store(tt.probe(shared_key, 0), move, score, depth, TTBound::Exact, -123);
         expect_record(shared_key, move, score, depth, TTBound::Exact, -123);
     }
 }
