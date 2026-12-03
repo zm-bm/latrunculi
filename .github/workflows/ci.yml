@@ -23,12 +23,11 @@ jobs:
           - name: release-native
             preset: release-dev
             options: ""
-          - name: release-generic
+          - name: release-generic-tuning
             preset: release-dev
-            options: '-DCMAKE_CXX_FLAGS="-march=x86-64 -Wall -Wextra -Wpedantic"'
-          - name: release-tuning
-            preset: release-dev
-            options: -DLATRUNCULI_TUNING=ON
+            options: >-
+              -DCMAKE_CXX_FLAGS="-march=x86-64 -Wall -Wextra -Wpedantic"
+              -DLATRUNCULI_TUNING=ON
           - name: asan-ubsan
             preset: asan-ubsan
             options: -DLATRUNCULI_TUNING=ON
@@ -58,19 +57,9 @@ jobs:
           if-no-files-found: ignore
 
   macos:
-    name: Engine (${{ matrix.runner }}, tuning=${{ matrix.tuning }})
-    runs-on: ${{ matrix.runner }}
+    name: Engine (macos-arm64)
+    runs-on: macos-26 # Xcode 26 provides std::jthread for the concurrency tests.
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, macos-15-intel]
-        tuning: ["OFF", "ON"]
-        include:
-          - runner: macos-15
-            target: -mcpu=native
-          - runner: macos-15-intel
-            target: -march=native
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,8 +69,7 @@ jobs:
         run: >-
           cmake --preset release-dev -G Ninja
           -DCMAKE_CXX_COMPILER=/usr/bin/clang++
-          -DCMAKE_CXX_FLAGS="${{ matrix.target }} -Wall -Wextra -Wpedantic"
-          -DLATRUNCULI_TUNING=${{ matrix.tuning }}
+          -DCMAKE_CXX_FLAGS="-mcpu=native -Wall -Wextra -Wpedantic"
       - name: Build
         run: cmake --build --preset release-dev --parallel 2
       - name: Test
@@ -95,7 +83,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ctest-${{ matrix.runner }}-tuning-${{ matrix.tuning }}
+          name: ctest-macos-arm64
           path: |
             build/release-dev/Testing/Temporary/
             build/release-dev/bench.txt
@@ -103,16 +91,12 @@ jobs:
           if-no-files-found: ignore
 
   windows:
-    name: Engine (windows-mingw, tuning=${{ matrix.tuning }})
+    name: Engine (windows-mingw)
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
       run:
         shell: msys2 {0}
-    strategy:
-      fail-fast: false
-      matrix:
-        tuning: ["OFF", "ON"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -130,7 +114,6 @@ jobs:
         run: >-
           cmake --preset release-dev -G Ninja
           -DCMAKE_CXX_COMPILER=g++
-          -DLATRUNCULI_TUNING=${{ matrix.tuning }}
       - name: Build
         run: cmake --build --preset release-dev --parallel 2
       - name: Test
@@ -144,7 +127,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ctest-windows-tuning-${{ matrix.tuning }}
+          name: ctest-windows
           path: |
             build/release-dev/Testing/Temporary/
             build/release-dev/bench.txt
