@@ -52,6 +52,12 @@ void append_disambiguation(std::string& san, const Board& board, Move move, Piec
 
 } // namespace
 
+Move parse_uci_move(const Board& board, std::string_view text) {
+    return movegen::UnscoredMoves(board).next_matching([&](Move move) {
+        return move.str() == text;
+    });
+}
+
 std::string to_san(const Board& board, Move move) {
     assert(board.is_legal_move(move));
 

@@ -70,6 +70,52 @@ TEST(BoardMoveTest, MakesAndUnmakesCapture) {
                            "r3k2r/p1ppqpb1/Bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPB1PPP/R3K2R b KQkq - 0 1");
 }
 
+TEST(BoardMoveTest, SaturatesHalfmoveClockAndRestoresItOnUnmake) {
+    Board board("7k/8/8/8/8/8/R7/K7 b - - 254 1");
+    const auto root = board_test::snapshot_board(board);
+
+    board.make(Move(H8, G8));
+    EXPECT_EQ(board.halfmove_clock(), 255);
+    const auto at_limit = board_test::snapshot_board(board);
+
+    board.make(Move(A1, B1));
+    EXPECT_EQ(board.halfmove_clock(), 255);
+    EXPECT_TRUE(board.is_draw());
+    EXPECT_EQ(board.tt_key(), Board(board.to_fen()).tt_key());
+    board_test::expect_base_terms_consistent(board);
+
+    board.unmake();
+    board_test::expect_same_board_snapshot(board, at_limit);
+
+    board.make_null();
+    EXPECT_EQ(board.halfmove_clock(), 255);
+    EXPECT_EQ(board.fullmove_number(), 2);
+    EXPECT_TRUE(board.is_draw());
+    board.unmake_null();
+    board_test::expect_same_board_snapshot(board, at_limit);
+
+    board.unmake();
+    board_test::expect_same_board_snapshot(board, root);
+}
+
+TEST(BoardMoveTest, ResetsSaturatedHalfmoveClockOnPawnMovesAndCaptures) {
+    expect_move_round_trip("7k/8/8/8/8/8/P7/K7 w - - 255 1",
+                           Move(A2, A3),
+                           "7k/8/8/8/8/P7/8/K7 b - - 0 1");
+    expect_move_round_trip("7k/8/8/8/r7/8/R7/K7 w - - 255 1",
+                           Move(A2, A4),
+                           "7k/8/8/8/R7/8/8/K7 b - - 0 1");
+}
+
+TEST(BoardMoveTest, AdvancesLargeFullmoveNumbersAndRestoresThemOnUnmake) {
+    expect_move_round_trip("7k/8/8/8/8/8/8/K7 b - - 255 1073741824",
+                           Move(H8, G8),
+                           "6k1/8/8/8/8/8/8/K7 w - - 255 1073741825");
+    expect_move_round_trip("7k/8/8/8/8/8/8/K7 b - - 0 2147483647",
+                           Move(H8, G8),
+                           "6k1/8/8/8/8/8/8/K7 w - - 1 2147483648");
+}
+
 TEST(BoardMoveTest, UpdatesCastlingRights) {
     struct Case {
         std::string_view before;

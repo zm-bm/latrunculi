@@ -47,7 +47,6 @@ set(LATRUNCULI_ENGINE_SOURCES
     src/board/board_representation.cpp
     src/board/board_rules.cpp
     src/board/board_see.cpp
-    src/board/fen_parser.cpp
     src/board/notation.cpp
     src/movegen/move_sources.cpp
     src/movegen/perft.cpp
@@ -124,7 +123,6 @@ if(BUILD_TESTING)
         tests/board/board_representation.test.cpp
         tests/board/board_rules.test.cpp
         tests/board/board_see.test.cpp
-        tests/board/fen_parser.test.cpp
         tests/board/notation.test.cpp
         tests/cli/cli.test.cpp
         tests/movegen/generator.test.cpp

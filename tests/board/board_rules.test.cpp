@@ -12,13 +12,6 @@
 
 namespace {
 
-void complete_repetition_cycle(Board& board) {
-    board.make(Move(E6, F5));
-    board.make(Move(H7, G8));
-    board.make(Move(F5, E6));
-    board.make(Move(G8, H7));
-}
-
 void complete_corner_king_cycle(Board& board) {
     board.make(Move(A1, B1));
     board.make(Move(H8, G8));
@@ -277,9 +270,6 @@ TEST(BoardRulesTest, ValidatesCastlingConditions) {
     Board no_rights{"r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1"};
     EXPECT_FALSE(no_rights.is_pseudo_legal(kingside));
 
-    Board missing_rook{"4k3/8/8/8/8/8/8/4K3 w K - 0 1"};
-    EXPECT_FALSE(missing_rook.is_pseudo_legal(kingside));
-
     Board blocked_path{board_test::fen::start};
     EXPECT_FALSE(blocked_path.is_pseudo_legal(kingside));
 
@@ -337,7 +327,7 @@ TEST(BoardRulesTest, RecognizesDeadPositionsByMaterial) {
 TEST(BoardRulesTest, DetectsThreefoldRepetition) {
     Board board(board_test::fen::repetition_cycle);
 
-    complete_repetition_cycle(board);
+    board_test::complete_repetition_cycle(board);
     board.make(Move(E6, F5));
     EXPECT_FALSE(board.is_draw());
     board.make(Move(H7, G8));

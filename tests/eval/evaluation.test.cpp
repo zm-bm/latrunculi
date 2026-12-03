@@ -109,7 +109,7 @@ TEST(EvaluationTermsTest, Pawns) {
     constexpr auto black_backward = "4k3/8/3p4/2p5/1PP5/8/8/4K3 w - - 0 6";
     constexpr auto white_doubled = "4k3/5pp1/4p3/3p4/3PP3/4P3/5PP1/4K3 w - - 0 7";
     constexpr auto black_doubled = "4k3/5pp1/4p3/3pp3/3P4/4P3/5PP1/4K3 w - - 0 8";
-    constexpr auto white_isolated_doubled = "k7/8/8/8/8/P7/P7/K7 w KQkq - 0 9";
+    constexpr auto white_isolated_doubled = "k7/8/8/8/8/P7/P7/K7 w - - 0 9";
     constexpr auto opposed_pawns = "4k3/8/2p5/8/1P6/8/8/4K3 w - - 0 1";
     constexpr auto passed_pawns = "4k3/8/8/6p1/1P6/8/8/4K3 w - - 0 1";
     constexpr auto advanced_passers = "4k3/P7/8/8/8/8/7p/4K3 w - - 0 1";

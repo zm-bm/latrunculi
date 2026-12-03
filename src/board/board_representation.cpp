@@ -1,28 +1,12 @@
 #include "board/board.hpp"
 
 #include <algorithm>
-#include <cstddef>
 #include <type_traits>
 
 #include "board/ply_state.hpp"
 
 static_assert(std::is_nothrow_copy_constructible_v<PlyState>);
 static_assert(std::is_nothrow_copy_assignable_v<PlyState>);
-
-namespace {
-
-template <typename T, std::size_t N>
-void copy_array(const T (&source)[N], T (&target)[N]) {
-    std::copy_n(source, N, target);
-}
-
-template <typename T, std::size_t Rows, std::size_t Cols>
-void copy_array(const T (&source)[Rows][Cols], T (&target)[Rows][Cols]) {
-    for (std::size_t row = 0; row < Rows; ++row)
-        copy_array(source[row], target[row]);
-}
-
-} // namespace
 
 Board::Board(std::string_view fen) {
     ply_states.reserve(engine::max_search_ply + 1);
@@ -44,35 +28,16 @@ Board& Board::operator=(const Board& source) {
     ply_states.reserve(source.ply_states.size() + engine::max_search_ply);
     ply_states.assign(source.ply_states.begin(), source.ply_states.end());
 
-    copy_array(source.piece_bb, piece_bb);
-    copy_array(source.piece_counts, piece_counts);
-    copy_array(source.squares, squares);
-    copy_array(source.king_square, king_square);
+    piece_bb = source.piece_bb;
+    for (int color = 0; color < N_COLORS; ++color)
+        std::copy_n(source.piece_counts[color], N_PIECETYPES, piece_counts[color]);
+    std::copy_n(source.squares, N_SQUARES, squares);
+    king_square = source.king_square;
     turn = source.turn;
     absolute_ply = source.absolute_ply;
     cached_base_terms = source.cached_base_terms;
 
     return *this;
-}
-
-// Reset to the empty, non-playable state used during FEN loading.
-void Board::clear_position() noexcept {
-    for (int color_index = 0; color_index < N_COLORS; ++color_index) {
-        for (int piece_index = 0; piece_index < N_PIECETYPES; ++piece_index) {
-            piece_bb[color_index][piece_index] = 0;
-            piece_counts[color_index][piece_index] = 0;
-        }
-    }
-    for (int square_index = 0; square_index < N_SQUARES; ++square_index)
-        squares[square_index] = NO_PIECE;
-
-    cached_base_terms = {};
-    king_square[WHITE] = INVALID;
-    king_square[BLACK] = INVALID;
-    turn = WHITE;
-    absolute_ply = 0;
-    ply_states.resize(1);
-    ply_state() = PlyState{};
 }
 
 // Recompute the Zobrist key from piece placement and rule state.

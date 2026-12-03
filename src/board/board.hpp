@@ -1,8 +1,11 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,7 +42,6 @@ public:
     Board(Board&&) = delete;
     Board& operator=(Board&&) = delete;
 
-    void clear_position() noexcept;
     PositionKey recompute_key() const noexcept;
     eval::BaseTerms recompute_base_terms() const noexcept;
 
@@ -76,7 +78,7 @@ public:
     Square legal_enpassant_target() const noexcept { return ply_state().legal_enpassant_target; }
 
     std::uint8_t halfmove_clock() const noexcept { return ply_state().halfmove_clock; }
-    int fullmove_number() const noexcept { return (absolute_ply / 2) + 1; }
+    std::int64_t fullmove_number() const noexcept { return (absolute_ply / 2) + 1; }
 
     Move previous_move() const noexcept { return ply_state().previous_move; }
     bool can_unmake() const noexcept { return ply_states.size() > 1; }
@@ -108,9 +110,6 @@ public:
     std::string to_fen() const;
 
     // Move rules and draw detection (board_rules.cpp)
-
-    void refresh_tactical_cache() noexcept;
-    void refresh_legal_enpassant_target() noexcept;
 
     bool is_pseudo_legal(Move move) const noexcept;
     bool is_legal_pseudo_move(Move move) const noexcept;
@@ -150,18 +149,23 @@ private:
     template <bool apply_hash>
     void move_piece(Square from, Square to, Color color, PieceType piece_type) noexcept;
 
+    // Cached move-rule state
+
+    void refresh_tactical_cache() noexcept;
+    void refresh_legal_enpassant_target() noexcept;
+
     // Position storage
 
     // Redundant piece placement for fast queries; piece_bb[color][all_pieces_slot]
     // stores aggregate occupancy.
-    Bitboard piece_bb[N_COLORS][N_PIECETYPES] = {};
+    std::array<std::array<Bitboard, N_PIECETYPES>, N_COLORS> piece_bb{};
     std::uint8_t piece_counts[N_COLORS][N_PIECETYPES] = {};
     Piece squares[N_SQUARES] = {NO_PIECE};
-    Square king_square[N_COLORS] = {E1, E8};
+    std::array<Square, N_COLORS> king_square{E1, E8};
     Color turn = WHITE;
 
     // Game ply used for FEN fullmove numbering; null moves do not change it.
-    int absolute_ply = 0;
+    std::int64_t absolute_ply = 0;
 
     // HCE-specific incremental material and piece-square terms.
     eval::BaseTerms cached_base_terms;
@@ -191,7 +195,9 @@ inline PlyState& Board::push_ply_state(Move move) {
     const PlyState& previous = ply_states[previous_index];
     state.zkey = previous.zkey;
     state.castling_rights = previous.castling_rights;
-    state.halfmove_clock = previous.halfmove_clock + 1;
+    // Preserve draw eligibility even when an imported clock reaches its storage limit.
+    state.halfmove_clock =
+        std::min(previous.halfmove_clock + 1, int{std::numeric_limits<std::uint8_t>::max()});
     state.previous_move = move;
     return state;
 }
