@@ -2,10 +2,10 @@
 
 Latrunculi is a free and open-source UCI chess engine written in C++23. It uses
 bitboards, multithreaded principal variation search, and HalfKP NNUE evaluation
-with [pretrained weights from Stockfish 12](networks/README.md).
+with pretrained weights from Stockfish 12.
 
-Version 1.2.0 has an unofficial strength estimate of roughly 2,950 CCRL Blitz Elo,
-based on [12,032 games against six reference engines](docs/releases/1.2.0.md#ccrl-blitz-estimate).
+Version 2.0.0 is estimated at
+[roughly 3,400 CCRL Blitz Elo](docs/releases/2.0.0.md#ccrl-blitz-estimate).
 
 ## Download and run
 
@@ -14,6 +14,9 @@ Linux binaries and source archives are available on the
 Add the downloaded executable as a UCI engine in your chess GUI.
 
 ## Build
+
+Linux is the primary platform. macOS and Windows are also supported.
+MSVC and clang-cl are unsupported.
 
 To build on Linux x86-64, install CMake 3.23+, Git, and GCC 13+ or Clang 18+
 with a C++23 standard library:
@@ -25,12 +28,7 @@ cmake --preset release
 cmake --build --preset release
 ```
 
-The NNUE network is included in the executable; no separate download is needed.
-
-Linux is the primary development platform. [CI](.github/workflows/ci.yml) also
-defines macOS and Windows builds. MSVC and clang-cl are unsupported.
-
-The build produces `build/release/latrunculi`.
+The build produces `build/release/latrunculi` with the NNUE network embedded.
 
 ## Development
 
@@ -51,4 +49,5 @@ Additional presets in [CMakePresets.json](CMakePresets.json) include `profile`,
 ## License
 
 Latrunculi is licensed under the [GNU General Public License v3.0](LICENSE.txt).
-The bundled network is distributed under [CC0](networks/LICENSE).
+The bundled [Stockfish 12 network](networks/README.md) is distributed under
+[CC0](networks/LICENSE).
