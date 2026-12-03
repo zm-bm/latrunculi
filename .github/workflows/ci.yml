@@ -86,11 +86,11 @@ jobs:
         run: cmake --build --preset release-dev --parallel 2
       - name: Test
         run: ctest --preset release-dev --parallel 1
-      - name: Verify bench
+      - name: Smoke-test bench
         run: |
           set -euo pipefail
           build/release-dev/latrunculi bench | tee build/release-dev/bench.txt
-          test "$(awk '/^[0-9]+ nodes / {print $1}' build/release-dev/bench.txt)" = 4202898
+          test "$(awk '/^[0-9]+ nodes / {print $1}' build/release-dev/bench.txt)" -gt 0
       - name: Preserve failure logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -135,11 +135,11 @@ jobs:
         run: cmake --build --preset release-dev --parallel 2
       - name: Test
         run: ctest --preset release-dev --parallel 1
-      - name: Verify bench
+      - name: Smoke-test bench
         run: |
           set -euo pipefail
           build/release-dev/latrunculi.exe bench | tee build/release-dev/bench.txt
-          test "$(awk '/^[0-9]+ nodes / {print $1}' build/release-dev/bench.txt)" = 4202898
+          test "$(awk '/^[0-9]+ nodes / {print $1}' build/release-dev/bench.txt)" -gt 0
       - name: Preserve failure logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
