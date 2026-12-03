@@ -10,6 +10,7 @@
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "CMAKE_CXX_FLAGS": "-march=native -Wall -Wextra -Wpedantic",
         "BUILD_TESTING": "OFF",
+        "LATRUNCULI_TUNING": "OFF",
         "LATRUNCULI_SEARCH_STATS": "OFF"
       }
     },

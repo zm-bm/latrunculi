@@ -88,5 +88,9 @@ TEST(UciOptionsTest, DeclaresOrdinaryOptionsInProtocolOrder) {
         "option name Clear Hash type button\n"
         "option name Threads type spin default 1 min 1 max 64\n"
         "option name Ponder type check default false\n";
+#if LATRUNCULI_TUNING
+    EXPECT_TRUE(uci::option_declarations().starts_with(ordinary));
+#else
     EXPECT_EQ(uci::option_declarations(), ordinary);
+#endif
 }

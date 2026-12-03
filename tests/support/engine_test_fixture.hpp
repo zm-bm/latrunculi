@@ -9,6 +9,7 @@
 #include "board/board.hpp"
 #include "search/thread_pool.hpp"
 #include "search/tt.hpp"
+#include "support/search_parameters.hpp"
 #include "uci/engine.hpp"
 #include "gtest/gtest.h"
 
@@ -60,6 +61,9 @@ private:
 
 class EngineTest : public ::testing::Test {
 protected:
+#if LATRUNCULI_TUNING
+    ScopedSearchParameters search_parameters;
+#endif
     CapturedOutput output;
     uci::Engine engine{output, output, std::cin};
 

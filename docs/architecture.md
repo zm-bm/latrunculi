@@ -63,6 +63,11 @@ Search requests are plain `Limits` data. The pool normalizes numeric limits once
 for each accepted request, then gives every worker an owned copy. UCI resolves
 move strings before submission; normalization leaves root-move restrictions unchanged.
 
+Search parameters are process-wide: compile-time defaults in normal builds and
+mutable settings in tuning builds, assuming one active engine and pool per
+process. Tuning updates require idle search and clear histories and the
+transposition table before the next search.
+
 The search uses:
 
 - **Iterative deepening:** Each iteration starts with an

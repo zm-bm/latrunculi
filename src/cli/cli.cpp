@@ -39,6 +39,9 @@ public:
 
 void print_usage(std::ostream& diagnostics, const char* executable) {
     diagnostics << "Usage: " << executable << " [bench";
+#if LATRUNCULI_TUNING
+    diagnostics << "|spsa";
+#endif
     diagnostics << "]\n";
 }
 
@@ -94,6 +97,12 @@ int run(int argument_count,
             return 0;
         }
 
+#if LATRUNCULI_TUNING
+        if (command == "spsa" && argument_count == 2) {
+            search::export_parameters(output);
+            return 0;
+        }
+#endif
     } catch (const std::exception& error) {
         diagnostics << command << ": " << error.what() << '\n';
         return 1;

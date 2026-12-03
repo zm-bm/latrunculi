@@ -1,0 +1,152 @@
+name: Correctness
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    name: Engine (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: release-native
+            preset: release-dev
+            options: ""
+          - name: release-generic
+            preset: release-dev
+            options: '-DCMAKE_CXX_FLAGS="-march=x86-64 -Wall -Wextra -Wpedantic"'
+          - name: release-tuning
+            preset: release-dev
+            options: -DLATRUNCULI_TUNING=ON
+          - name: asan-ubsan
+            preset: asan-ubsan
+            options: -DLATRUNCULI_TUNING=ON
+          - name: tsan
+            preset: tsan
+            options: -DLATRUNCULI_TUNING=ON
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Configure
+        run: >-
+          cmake --preset ${{ matrix.preset }}
+          -DCMAKE_CXX_COMPILER=g++-14 ${{ matrix.options }}
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }} --parallel 2
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }} --parallel 1
+      - name: Preserve failure logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-${{ matrix.name }}
+          path: build/${{ matrix.preset }}/Testing/Temporary/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  macos:
+    name: Engine (${{ matrix.runner }}, tuning=${{ matrix.tuning }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+        tuning: ["OFF", "ON"]
+        include:
+          - runner: macos-15
+            target: -mcpu=native
+          - runner: macos-15-intel
+            target: -march=native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Configure
+        run: >-
+          cmake --preset release-dev -G Ninja
+          -DCMAKE_CXX_COMPILER=/usr/bin/clang++
+          -DCMAKE_CXX_FLAGS="${{ matrix.target }} -Wall -Wextra -Wpedantic"
+          -DLATRUNCULI_TUNING=${{ matrix.tuning }}
+      - name: Build
+        run: cmake --build --preset release-dev --parallel 2
+      - name: Test
+        run: ctest --preset release-dev --parallel 1
+      - name: Verify bench
+        run: |
+          set -euo pipefail
+          build/release-dev/latrunculi bench | tee build/release-dev/bench.txt
+          test "$(awk '/^[0-9]+ nodes / {print $1}' build/release-dev/bench.txt)" = 4202898
+      - name: Preserve failure logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-${{ matrix.runner }}-tuning-${{ matrix.tuning }}
+          path: |
+            build/release-dev/Testing/Temporary/
+            build/release-dev/bench.txt
+          retention-days: 14
+          if-no-files-found: ignore
+
+  windows:
+    name: Engine (windows-mingw, tuning=${{ matrix.tuning }})
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: msys2 {0}
+    strategy:
+      fail-fast: false
+      matrix:
+        tuning: ["OFF", "ON"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: msys2/setup-msys2@cafece8e6baf9247cf9b1bf95097b0b983cc558d # v2.31.0
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - name: Configure
+        run: >-
+          cmake --preset release-dev -G Ninja
+          -DCMAKE_CXX_COMPILER=g++
+          -DLATRUNCULI_TUNING=${{ matrix.tuning }}
+      - name: Build
+        run: cmake --build --preset release-dev --parallel 2
+      - name: Test
+        run: ctest --preset release-dev --parallel 1
+      - name: Verify bench
+        run: |
+          set -euo pipefail
+          build/release-dev/latrunculi.exe bench | tee build/release-dev/bench.txt
+          test "$(awk '/^[0-9]+ nodes / {print $1}' build/release-dev/bench.txt)" = 4202898
+      - name: Preserve failure logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-windows-tuning-${{ matrix.tuning }}
+          path: |
+            build/release-dev/Testing/Temporary/
+            build/release-dev/bench.txt
+          retention-days: 14
+          if-no-files-found: ignore

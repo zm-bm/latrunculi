@@ -8,7 +8,11 @@
 namespace cli {
 namespace {
 
+#if LATRUNCULI_TUNING
+constexpr auto expected_usage = "Usage: latrunculi [bench|spsa]\n";
+#else
 constexpr auto expected_usage = "Usage: latrunculi [bench]\n";
+#endif
 
 void expect_top_level_usage(int argument_count, char* arguments[]) {
     std::istringstream input;

@@ -42,7 +42,8 @@ the same range. The final numerator is divided by 16, truncating toward zero.
 
 The [score adapter](../src/eval/evaluation.cpp) computes
 `score = clamp(trunc(raw * 5 / 4) + tempo_bonus, -30000, 30000)`, retaining
-Stockfish 12's internal scale. The side-to-move tempo bonus defaults to 28. UCI reporting converts ordinary
+Stockfish 12's internal scale. The side-to-move tempo bonus defaults to 28 and is
+exposed as `TempoBonus` in tuning builds. UCI reporting converts ordinary
 scores to centipawns with `trunc(score * 100 / 208)`; mate scores remain distances.
 Search uses internal scores, independently of its material exchange prices.
 Latrunculi handles rules and draws separately and does not apply Stockfish's

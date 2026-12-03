@@ -12,6 +12,7 @@
 #include "support/board_fixtures.hpp"
 #include "support/board_snapshot.hpp"
 #include "support/search_fixture.hpp"
+#include "support/search_parameters.hpp"
 
 namespace search {
 
@@ -396,6 +397,31 @@ TEST_F(QuiescenceTest, CapturePruningChecksOpponentsRemainingMaterial) {
     }
 }
 
+#if LATRUNCULI_TUNING
+TEST(QuiescenceTuningTest, ActivePiecePricesControlSeeAndCapturePruning) {
+    const Board board{"1n2k1nr/8/8/3n4/4P3/8/8/RN2K1N1 w - - 0 1"};
+    const Move capture{E4, D5};
+    constexpr int threshold = 300;
+    const Score alpha = eval::evaluate(board) + 500 + default_parameters.qcapture_margin;
+    ScopedSearchParameters settings;
+    RecordingSearchReporter reporter;
+    ThreadPool pool(1, reporter);
+    auto& worker = SearchThreadTestAccess::worker(pool);
+    Limits limits;
+    limits.depth = 4;
+    for (const int knight_value : {250, 375}) {
+        parameters.piece_values[KNIGHT] = knight_value;
+        ASSERT_TRUE(valid_parameters(parameters));
+        pool.clear_search_state();
+        worker.configure_search(board, limits, SearchClock::now());
+        SearchTestAccess::reset(worker);
+        EXPECT_EQ(board.see_ge(capture, threshold, parameters.piece_values),
+                  knight_value >= threshold);
+        SearchTestAccess::quiescence<NodeType::NonPv>(worker, alpha, alpha + 1, 0);
+        EXPECT_EQ(worker.node_count() == 1U, knight_value < threshold);
+    }
+}
+#endif
 
 TEST_F(QuiescenceTest, CaptureGainPreservesCheckingMateFarBelowAlpha) {
     load(Board{"rn3rk1/5ppp/8/8/8/3B4/8/RN2K1NQ w - - 0 1"});

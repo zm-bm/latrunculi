@@ -1,6 +1,9 @@
 #pragma once
 
 #include <array>
+#include <iosfwd>
+#include <string>
+#include <string_view>
 
 #include "board/material_values.hpp"
 
@@ -37,6 +40,19 @@ struct Parameters {
 
 inline constexpr Parameters default_parameters{};
 
+// One configuration per process. Change tuning values only while search is idle,
+// then clear search heuristics and the transposition table before searching again.
+#if LATRUNCULI_TUNING
+inline Parameters parameters = default_parameters;
+
+// Unknown names return false. Invalid values throw without changing the settings.
+bool set_parameter(Parameters&, std::string_view name, std::string_view value);
+bool valid_parameters(const Parameters&) noexcept;
+// UCI option declarations and SPSA metadata.
+std::string parameter_declarations();
+void export_parameters(std::ostream&);
+#else
 inline constexpr const Parameters& parameters = default_parameters;
+#endif
 
 } // namespace search

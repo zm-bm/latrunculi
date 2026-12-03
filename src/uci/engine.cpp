@@ -157,6 +157,16 @@ void Engine::set_option(std::istream& stream) {
         }
     }
     const std::optional<std::string_view> value = value_text;
+#if LATRUNCULI_TUNING
+    auto candidate_parameters = search::parameters;
+    if (search::set_parameter(candidate_parameters, name, value.value_or(std::string_view{}))) {
+        if (!search::valid_parameters(candidate_parameters))
+            throw std::invalid_argument("invalid search parameters");
+        thread_pool.clear_search_state();
+        search::parameters = candidate_parameters;
+        return;
+    }
+#endif
 
     auto candidate = options;
     const OptionId option = candidate.set(name, value);

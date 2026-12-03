@@ -4,6 +4,7 @@ project(Latrunculi VERSION 1.2.0 LANGUAGES CXX)
 # Build options
 option(BUILD_TESTING "Build tests" OFF)
 option(LATRUNCULI_SEARCH_STATS "Enable search diagnostics" OFF)
+option(LATRUNCULI_TUNING "Expose search parameters for SPSA" OFF)
 option(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE
     "Enable link-time optimization in Release builds" ON
 )
@@ -44,6 +45,7 @@ add_library(latrunculi_lib OBJECT
     src/movegen/move_sources.cpp
     src/movegen/perft.cpp
     src/search/instrumentation.cpp
+    src/search/parameters.cpp
     src/search/root_search.cpp
     src/search/search.cpp
     src/search/thread_pool.cpp
@@ -62,6 +64,7 @@ target_include_directories(latrunculi_lib
     PRIVATE third_party/incbin
 )
 target_compile_definitions(latrunculi_lib PUBLIC
+    LATRUNCULI_TUNING=$<BOOL:${LATRUNCULI_TUNING}>
     LATRUNCULI_SEARCH_STATS=$<BOOL:${LATRUNCULI_SEARCH_STATS}>
     LATRUNCULI_VERSION="${PROJECT_VERSION}"
 )
@@ -104,6 +107,7 @@ if(BUILD_TESTING)
         tests/search/history.test.cpp
         tests/search/instrumentation.test.cpp
         tests/search/limits.test.cpp
+        tests/search/parameters.test.cpp
         tests/search/pruning.test.cpp
         tests/search/pv.test.cpp
         tests/search/quiescence.test.cpp

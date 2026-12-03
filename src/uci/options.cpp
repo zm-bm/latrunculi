@@ -93,6 +93,9 @@ std::string option_declarations() {
     result += "option name Clear Hash type button\n";
     result += format_spin_option(ThreadsOption);
     result += std::format("option name Ponder type check default {}\n", DefaultOptions.ponder);
+#if LATRUNCULI_TUNING
+    result += search::parameter_declarations();
+#endif
     return result;
 }
 
