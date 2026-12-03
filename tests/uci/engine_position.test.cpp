@@ -25,17 +25,30 @@ protected:
     }
 };
 
-TEST_F(EnginePositionTest, PositionStartposResetsFromNonStartPosition) {
-    EXPECT_TRUE(execute(std::format("position fen {}", board_test::fen::kings_only)));
-    ASSERT_EQ(board().to_fen(), board_test::fen::kings_only);
-
-    EXPECT_TRUE(execute("position startpos"));
-
-    EXPECT_EQ(board().to_fen(), board_test::fen::start);
+TEST_F(EnginePositionTest, PositionLoadsFenAndStartpos) {
+    const struct {
+        std::string command;
+        std::string_view fen;
+    } cases[] = {
+        {"position startpos", board_test::fen::start},
+        {"position startpos moves", board_test::fen::start},
+        {std::format("position fen {}", board_test::fen::kings_only), board_test::fen::kings_only},
+        {"position fen 4k3/8/8/8/8/8/8/4K3 w - - moves", board_test::fen::kings_only},
+        {std::format("position fen {} moves e1e2", board_test::fen::kings_only),
+         "4k3/8/8/8/8/8/4K3/8 b - - 1 1"},
+    };
+    for (const auto& test_case : cases) {
+        SCOPED_TRACE(test_case.command);
+        ASSERT_TRUE(execute("position startpos moves e2e4"));
+        output.str("");
+        ASSERT_TRUE(execute(test_case.command));
+        EXPECT_TRUE(output.str().empty()) << output.str();
+        EXPECT_EQ(board().to_fen(), test_case.fen);
+    }
 }
 
 TEST_F(EnginePositionTest, PositionMovesBuildUndoableHistory) {
-    EXPECT_TRUE(execute("position startpos moves e2e4 e7e5"));
+    EXPECT_TRUE(execute("\tposition\tstartpos\tmoves\te2e4 e7e5 "));
     ASSERT_TRUE(board().can_unmake());
 
     board().unmake();
@@ -61,14 +74,6 @@ TEST_F(EnginePositionTest, PositionMovesBuildRepetitionHistoryThatFenReplacement
     EXPECT_FALSE(board().is_draw());
 }
 
-TEST_F(EnginePositionTest, PositionReportsInvalidMoveToken) {
-    EXPECT_TRUE(execute("position startpos moves e7e5"));
-
-    EXPECT_EQ(board().to_fen(), board_test::fen::start);
-    EXPECT_NE(output.str().find("error: invalid move in position command: e7e5"), std::string::npos)
-        << output.str();
-}
-
 TEST_F(EnginePositionTest, FailedPositionCommandsPreserveBoardAndHistory) {
     struct FailureCase {
         std::string_view command;
@@ -85,7 +90,15 @@ TEST_F(EnginePositionTest, FailedPositionCommandsPreserveBoardAndHistory) {
         {"position startpos moves e2e4 e7e5 e4e5",
          "info string error: invalid move in position command: e4e5\n"},
         {"position fen invalid", "info string error: invalid fen, must have 4 or 6 fields\n"},
-        {"position abc", "info string error: invalid position command\n"},
+        {"position fen 4k3/8/8/8/8/8/8/4K3 w K - 0 1 moves e1g1",
+         "info string error: invalid fen, castling pieces missing or misplaced\n"},
+        {"position fen", "info string error: invalid fen, must have 4 or 6 fields\n"},
+        {"position abc", "info string error: invalid fen, must have 4 or 6 fields\n"},
+        {"position", "info string error: invalid fen, must have 4 or 6 fields\n"},
+        {"position startpos moves e7e5",
+         "info string error: invalid move in position command: e7e5\n"},
+        {"position fen 4k3/8/8/8/8/8/8/4K3 w - - 0 1 extra",
+         "info string error: invalid fen, must have 4 or 6 fields\n"},
     };
 
     for (const auto& failure : failures) {
@@ -121,43 +134,11 @@ TEST_F(EnginePositionTest, MoveCommandReportsInvalidMoveToken) {
     EXPECT_NE(output.str().find("invalid move: notamove"), std::string::npos) << output.str();
 }
 
-struct PositionCase {
-    std::string cmd;
-    std::string fen;
-};
-
-class PositionTest : public EnginePositionTest,
-                     public ::testing::WithParamInterface<PositionCase> {};
-
-TEST_P(PositionTest, ValidatePosition) {
-    const auto& param = GetParam();
-
-    // Execute the position command
-    EXPECT_TRUE(execute(param.cmd));
-
-    // Check if the board is set to the expected FEN
-    EXPECT_EQ(board().to_fen(), param.fen);
+TEST_F(EnginePositionTest, ConsoleMoveAndUndoRestorePosition) {
+    ASSERT_TRUE(execute("move e2e4"));
+    EXPECT_EQ(board().to_fen(), board_test::fen::after_e2e4);
+    ASSERT_TRUE(execute("move undo"));
+    EXPECT_EQ(board().to_fen(), board_test::fen::start);
+    EXPECT_FALSE(board().can_unmake());
+    EXPECT_TRUE(output.str().empty()) << output.str();
 }
-
-INSTANTIATE_TEST_SUITE_P(
-    PositionTests,
-    PositionTest,
-    ::testing::Values(
-        PositionCase{.cmd = "position", .fen = board_test::fen::start},
-        PositionCase{.cmd = "position abc", .fen = board_test::fen::start},
-        PositionCase{.cmd = "position startpos", .fen = board_test::fen::start},
-        PositionCase{.cmd = "position startpos moves", .fen = board_test::fen::start},
-        PositionCase{.cmd = "position startpos moves e2e4", .fen = board_test::fen::after_e2e4},
-        PositionCase{.cmd = "position startpos moves e7e5", .fen = board_test::fen::start},
-        PositionCase{.cmd = std::format("position fen {}", board_test::fen::kings_only),
-                     .fen = board_test::fen::kings_only},
-        PositionCase{.cmd = std::format("position fen {} abc", board_test::fen::kings_only),
-                     .fen = board_test::fen::start},
-        PositionCase{.cmd = std::format("position fen {} moves", board_test::fen::kings_only),
-                     .fen = board_test::fen::kings_only},
-        PositionCase{.cmd = std::format("position fen {} moves abc", board_test::fen::kings_only),
-                     .fen = board_test::fen::start},
-        PositionCase{.cmd = std::format("position fen {} moves a1b1", board_test::fen::kings_only),
-                     .fen = board_test::fen::start},
-        PositionCase{.cmd = std::format("position fen {} moves e1e2", board_test::fen::kings_only),
-                     .fen = "4k3/8/8/8/8/8/4K3/8 b - - 1 1"}));

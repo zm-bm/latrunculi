@@ -6,29 +6,55 @@
 
 #include "core/constants.hpp"
 
-#ifndef LATRUNCULI_SEARCH_STATS
-#define LATRUNCULI_SEARCH_STATS 0
-#endif
-
 namespace search {
 
 constexpr bool stats_enabled = LATRUNCULI_SEARCH_STATS;
 
 struct Counters {
     using PerPly = std::array<std::uint64_t, engine::max_search_ply>;
-    PerPly nodes{}, qnodes{};
-    std::uint64_t beta_cutoffs{0}, first_move_cutoffs{0};
+
+    // Search traversal.
+    PerPly nodes{};
+    PerPly qnodes{};
+    std::uint64_t beta_cutoffs{};
+    std::uint64_t first_move_cutoffs{};
     PerPly pvs_researches{};
-    std::uint64_t aspiration_fail_lows{0}, aspiration_fail_highs{0};
-    PerPly main_tt_probes{}, main_tt_hits{}, main_tt_cutoffs{};
-    PerPly q_tt_probes{}, q_tt_hits{}, q_tt_cutoffs{};
-    PerPly null_move_tries{}, null_move_cutoffs{};
-    PerPly razor_tries{}, razor_cutoffs{}, futility_skips{};
-    PerPly lmr_tries{}, lmr_researches{};
-    std::uint64_t capture_eligible{0}, capture_nonzero{0}, capture_increased{0},
-        capture_decreased{0}, capture_researches{0};
-    std::uint64_t quiet_cutoffs{0}, quiet_penalty_eligible_nodes{0};
-    std::uint64_t quiet_penalty_candidates{0}, quiet_penalty_updates{0};
+
+    // Aspiration windows.
+    std::uint64_t aspiration_fail_lows{};
+    std::uint64_t aspiration_fail_highs{};
+
+    // Transposition table.
+    PerPly main_tt_probes{};
+    PerPly main_tt_hits{};
+    PerPly main_tt_cutoffs{};
+    PerPly q_tt_probes{};
+    PerPly q_tt_hits{};
+    PerPly q_tt_cutoffs{};
+
+    // Pruning.
+    PerPly null_move_tries{};
+    PerPly null_move_cutoffs{};
+    PerPly razor_tries{};
+    PerPly razor_cutoffs{};
+    PerPly futility_skips{};
+
+    // Late move reductions.
+    PerPly lmr_tries{};
+    PerPly lmr_researches{};
+
+    // Capture LMR.
+    std::uint64_t capture_eligible{};
+    std::uint64_t capture_nonzero{};
+    std::uint64_t capture_increased{};
+    std::uint64_t capture_decreased{};
+    std::uint64_t capture_researches{};
+
+    // Quiet history.
+    std::uint64_t quiet_cutoffs{};
+    std::uint64_t quiet_penalty_eligible_nodes{};
+    std::uint64_t quiet_penalty_candidates{};
+    std::uint64_t quiet_penalty_updates{};
 };
 
 template <bool Enable = stats_enabled>

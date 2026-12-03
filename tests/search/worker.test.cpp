@@ -9,38 +9,21 @@
 #include "search/limits.hpp"
 #include "search/thread_pool.hpp"
 #include "support/board_fixtures.hpp"
-#include "support/search_reporter.hpp"
-#include "support/search_test_access.hpp"
-#include "support/search_thread_test_access.hpp"
+#include "support/search_fixture.hpp"
 
 namespace search {
 
 namespace {
 
-class SearchWorkerTest : public ::testing::Test {
+class SearchWorkerTest : public SearchTest {
 protected:
-    RecordingSearchReporter reporter;
-    ThreadPool pool{1, reporter};
-    int current_ply{0};
+    void load_worker_board(const Board& board) { configure(board, Limits::max_depth); }
 
-    Thread& test_thread() { return SearchThreadTestAccess::thread(pool); }
-
-    Worker& worker() { return SearchThreadTestAccess::worker(test_thread()); }
-
-    void load_worker_board(Board& board) {
-        worker().configure_search(board, Limits{}, SearchClock::now());
-        SearchTestAccess::reset(worker());
-        current_ply = 0;
-    }
-
-    int& search_ply() { return current_ply; }
-    bool worker_is_draw() { return SearchTestAccess::board(worker()).is_draw(search_ply()); }
-
-    History& history() { return SearchTestAccess::history(worker()); }
+    bool worker_is_draw() { return position().is_draw(ply()); }
 
     void make_worker_move(Move move) {
-        SearchTestAccess::board(worker()).make(move);
-        ++search_ply();
+        position().make(move);
+        ++ply();
     }
 };
 
@@ -49,12 +32,11 @@ protected:
 TEST_F(SearchWorkerTest, NewSearchResetsAllFrames) {
     Board board{board_test::fen::start};
     load_worker_board(board);
-    auto& frames = SearchTestAccess::frames(worker());
+    auto& frames = SearchTestAccess::frames(worker);
     for (auto& frame : frames) {
         frame.state.static_eval = 123;
         frame.state.excluded_move = Move{A2, A3};
         frame.state.real_move = true;
-        frame.state.pv_enabled = true;
         frame.state.singular_search_active = true;
         frame.pv.update(Move{E2, E4}, PV{});
     }
@@ -65,7 +47,6 @@ TEST_F(SearchWorkerTest, NewSearchResetsAllFrames) {
     for (int ply = 0; ply <= engine::max_search_ply; ++ply) {
         const auto& frame = frames[ply];
         EXPECT_EQ(frame.ply, ply);
-        EXPECT_FALSE(frame.state.pv_enabled);
         EXPECT_FALSE(frame.state.singular_search_active);
         EXPECT_TRUE(frame.pv.empty());
         EXPECT_FALSE(frame.state.real_move);
@@ -110,8 +91,7 @@ TEST_F(SearchWorkerTest, RepeatedSearchesAgeMoveHistoriesAndPreserveContinuation
     SearchTestAccess::capture_history_entry(history(), WHITE, KNIGHT, E5, PAWN) = -257;
     SearchTestAccess::continuation_history_entry(history(), WHITE, PAWN, E4, KNIGHT, F6) = 16;
 
-    SearchTestAccess::reset(worker());
-    current_ply = 0;
+    SearchTestAccess::reset(worker);
     EXPECT_EQ(history().context_for(board, 0).primary_killer, NULL_MOVE);
     EXPECT_EQ(history().context_for(board, 0).secondary_killer, NULL_MOVE);
     EXPECT_EQ(SearchTestAccess::counter_move_entry(history(), WHITE, PAWN, E4), NULL_MOVE);
@@ -120,8 +100,7 @@ TEST_F(SearchWorkerTest, RepeatedSearchesAgeMoveHistoriesAndPreserveContinuation
     EXPECT_EQ(SearchTestAccess::continuation_history_entry(history(), WHITE, PAWN, E4, KNIGHT, F6),
               16);
 
-    SearchTestAccess::reset(worker());
-    current_ply = 0;
+    SearchTestAccess::reset(worker);
     EXPECT_EQ(SearchTestAccess::quiet_history_entry(history(), WHITE, E2, E4), 2);
     EXPECT_EQ(SearchTestAccess::capture_history_entry(history(), WHITE, KNIGHT, E5, PAWN), -64);
     EXPECT_EQ(SearchTestAccess::continuation_history_entry(history(), WHITE, PAWN, E4, KNIGHT, F6),
@@ -149,21 +128,21 @@ TEST_F(SearchWorkerTest, RootPositionHistoryFeedsSearchRepetitionAfterSourceRese
     EXPECT_TRUE(worker_is_draw());
 }
 
-TEST_F(SearchWorkerTest, StoppedSearchReportsFallbackWithoutCompletingRootSnapshot) {
+TEST_F(SearchWorkerTest, StoppedSearchReportsFallbackWithoutCompletingRootResult) {
     Board board{board_test::fen::quiet_black_to_move};
     load_worker_board(board);
 
-    SearchThreadTestAccess::request_stop(test_thread());
-    SearchThreadTestAccess::wake_for_search(test_thread());
-    SearchThreadTestAccess::wait_for_idle(test_thread());
+    SearchThreadTestAccess::request_stop(thread);
+    SearchThreadTestAccess::wake_for_search(thread);
+    SearchThreadTestAccess::wait_for_idle(thread);
 
-    const RootLine snapshot = worker().root_snapshot();
-    EXPECT_FALSE(snapshot.completed);
-    EXPECT_EQ(snapshot.root_move, NULL_MOVE);
-    EXPECT_EQ(snapshot.depth, 0);
-    EXPECT_TRUE(snapshot.pv.empty());
+    const RootLine result = SearchTestAccess::accepted_result(worker);
+    EXPECT_FALSE(result.completed);
+    EXPECT_EQ(result.root_move, NULL_MOVE);
+    EXPECT_EQ(result.depth, 0);
+    EXPECT_TRUE(result.pv.empty());
 
-    const auto& root_candidates = SearchTestAccess::root_candidates(worker());
+    const auto& root_candidates = SearchTestAccess::root_candidates(worker);
     ASSERT_FALSE(root_candidates.empty());
     ASSERT_FALSE(reporter.progress.empty());
     const RootLine& final_line = reporter.progress.back();
@@ -176,15 +155,15 @@ TEST_F(SearchWorkerTest, StoppedSearchReportsFallbackWithoutCompletingRootSnapsh
 TEST_F(SearchWorkerTest, ExhaustedClockPublishesLegalIncompleteFallback) {
     Board board{board_test::fen::start};
     Limits limits;
-    limits.set_wtime(50);
-    limits.set_btime(50);
-    limits.set_winc(3000);
-    worker().configure_search(board, limits, SearchClock::now());
-    SearchThreadTestAccess::wake_for_search(test_thread());
-    SearchThreadTestAccess::wait_for_idle(test_thread());
+    limits.wtime = Milliseconds{50};
+    limits.btime = Milliseconds{50};
+    limits.winc = Milliseconds{3000};
+    worker.configure_search(board, limits, SearchClock::now());
+    SearchThreadTestAccess::wake_for_search(thread);
+    SearchThreadTestAccess::wait_for_idle(thread);
 
-    EXPECT_EQ(worker().node_count(), 0U);
-    EXPECT_FALSE(worker().root_snapshot().completed);
+    EXPECT_EQ(worker.node_count(), 0U);
+    EXPECT_FALSE(SearchTestAccess::accepted_result(worker).completed);
     ASSERT_EQ(reporter.best_moves.size(), 1U);
     EXPECT_TRUE(board.is_legal_move(reporter.best_moves.front()));
     ASSERT_FALSE(reporter.progress.empty());
@@ -195,21 +174,21 @@ TEST_F(SearchWorkerTest, ExhaustedClockPublishesLegalIncompleteFallback) {
 TEST_F(SearchWorkerTest, SoleRootMoveSavesClockButPreservesExplicitDepth) {
     Board board{"1rb1r1k1/5ppQ/p3p1n1/q2pP1P1/2pP2B1/b1N1B2R/P1R3PP/6K1 b - - 4 25"};
     Limits limits;
-    limits.set_wtime(401929);
-    limits.set_btime(401929);
-    limits.set_binc(5000);
-    worker().configure_search(board, limits, SearchClock::now());
-    (void)worker().search();
-    EXPECT_EQ(SearchTestAccess::root_candidates(worker()).size(), 1U);
-    EXPECT_EQ(worker().root_snapshot().depth, 1);
-    EXPECT_TRUE(worker().root_snapshot().completed);
-    EXPECT_EQ(worker().root_snapshot().root_move, Move(G8, F8));
+    limits.wtime = Milliseconds{401929};
+    limits.btime = Milliseconds{401929};
+    limits.binc = Milliseconds{5000};
+    worker.configure_search(board, limits, SearchClock::now());
+    SearchTestAccess::search(worker);
+    EXPECT_EQ(SearchTestAccess::root_candidates(worker).size(), 1U);
+    EXPECT_EQ(SearchTestAccess::accepted_result(worker).depth, 1);
+    EXPECT_TRUE(SearchTestAccess::accepted_result(worker).completed);
+    EXPECT_EQ(SearchTestAccess::accepted_result(worker).root_move, Move(G8, F8));
 
-    limits.set_depth(4);
-    worker().configure_search(board, limits, SearchClock::now());
-    (void)worker().search();
-    EXPECT_EQ(worker().root_snapshot().depth, 4);
-    EXPECT_TRUE(worker().root_snapshot().completed);
+    limits.depth = 4;
+    worker.configure_search(board, limits, SearchClock::now());
+    SearchTestAccess::search(worker);
+    EXPECT_EQ(SearchTestAccess::accepted_result(worker).depth, 4);
+    EXPECT_TRUE(SearchTestAccess::accepted_result(worker).completed);
 }
 
 } // namespace search

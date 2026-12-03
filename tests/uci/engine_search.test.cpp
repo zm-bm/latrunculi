@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <format>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -19,6 +20,8 @@
 
 class EngineSearchTest : public EngineTest {
 protected:
+    static constexpr auto progress_timeout = std::chrono::seconds(10);
+
     int count_output_lines_starting_with(std::string_view prefix) const {
         std::istringstream lines{output.str()};
         std::string line;
@@ -32,28 +35,65 @@ protected:
         return count;
     }
 
-    bool wait_for_busy(std::chrono::milliseconds timeout = std::chrono::milliseconds(200)) {
-        auto deadline = std::chrono::steady_clock::now() + timeout;
-        while (std::chrono::steady_clock::now() < deadline) {
-            if (thread_pool().is_searching())
-                return true;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        return thread_pool().is_searching();
-    }
-
-    bool wait_for_depth(int depth,
-                        std::chrono::milliseconds timeout = std::chrono::milliseconds(200)) {
-        search::Worker& worker = SearchThreadTestAccess::worker(thread_pool());
+    bool wait_for_reported_depth(int depth, std::chrono::milliseconds timeout = progress_timeout) {
+        const auto has_reported_depth = [&] {
+            const std::string transcript = output.str();
+            const auto last_newline = transcript.rfind('\n');
+            if (last_newline == std::string::npos)
+                return false;
+            std::istringstream lines{transcript.substr(0, last_newline + 1)};
+            for (std::string line; std::getline(lines, line);) {
+                if (!line.starts_with("info depth "))
+                    continue;
+                std::istringstream fields{line.substr(11)};
+                int reported_depth = 0;
+                if (fields >> reported_depth && reported_depth >= depth)
+                    return true;
+            }
+            return false;
+        };
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         while (std::chrono::steady_clock::now() < deadline) {
-            if (worker.root_snapshot().depth >= depth)
+            if (has_reported_depth())
                 return true;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        return worker.root_snapshot().depth >= depth;
+        if (has_reported_depth())
+            return true;
+        // Finish cleanup before the caller reports a fatal assertion.
+        thread_pool().request_stop();
+        thread_pool().wait();
+        return false;
     }
 };
+
+TEST_F(EngineSearchTest, GoNormalizesNumericLimitsAtThePoolBoundary) {
+    ASSERT_TRUE(execute("setoption name Threads value 2"));
+    for (int depth : {-3, 999}) {
+        SCOPED_TRACE(depth);
+        ASSERT_TRUE(execute(std::format(
+            "go depth {} movetime -50 nodes 0 wtime -1 btime -2 winc -3 binc -4 "
+            "movestogo 0 mate 0 searchmoves e2e4",
+            depth)));
+        thread_pool().wait();
+
+        for (size_t i = 0; i < thread_pool().thread_count(); ++i) {
+            SCOPED_TRACE(i);
+            const auto& limits =
+                SearchTestAccess::limits(SearchThreadTestAccess::worker(thread_pool(), i));
+            EXPECT_EQ(limits.depth, depth < 1 ? 1 : search::Limits::max_depth);
+            EXPECT_EQ(limits.movetime, Milliseconds{1});
+            EXPECT_EQ(limits.wtime, Milliseconds{0});
+            EXPECT_EQ(limits.btime, Milliseconds{0});
+            EXPECT_EQ(limits.winc, Milliseconds{0});
+            EXPECT_EQ(limits.binc, Milliseconds{0});
+            EXPECT_EQ(limits.movestogo, 1);
+            EXPECT_EQ(limits.mate, 1);
+            EXPECT_EQ(limits.nodes, 0U);
+            EXPECT_EQ(limits.root_moves, std::vector{Move(E2, E4)});
+        }
+    }
+}
 
 TEST_F(EngineSearchTest, ImmediateStopReportsLegalMove) {
     for (const std::string_view command : {"go", "go ponder"}) {
@@ -74,8 +114,10 @@ TEST_F(EngineSearchTest, ImmediateStopReportsLegalMove) {
 TEST_F(EngineSearchTest, InfiniteSearchWaitsForStop) {
     EXPECT_TRUE(execute("go infinite depth 1 nodes 0"));
 
-    ASSERT_TRUE(wait_for_depth(1));
+    ASSERT_TRUE(wait_for_reported_depth(1));
 
+    // Give premature publication an opportunity to appear; this does not
+    // establish that the worker has reached its internal wait.
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     EXPECT_TRUE(thread_pool().is_searching());
     EXPECT_EQ(count_output_lines_starting_with("bestmove "), 0);
@@ -126,14 +168,83 @@ TEST_F(EngineSearchTest, GoDepthReportsFreshFinalInformationBeforeBestmove) {
         << transcript;
 }
 
-TEST_F(EngineSearchTest, GoPreservesWideNodeLimit) {
-    constexpr NodeCount node_limit = static_cast<NodeCount>(std::numeric_limits<int>::max()) + 1;
-
-    EXPECT_TRUE(execute(std::format("go depth 1 nodes {}", node_limit)));
+TEST_F(EngineSearchTest, GoPopulatesSupportedNumericLimits) {
+    ASSERT_TRUE(execute("go unknown depth 3 movetime 20 nodes 1000 wtime 3000 btime 4000 "
+                        "winc 12 binc 13 movestogo 5 mate 4"));
+    execute("stop");
     thread_pool().wait();
+    EXPECT_EQ(output.str().find("error:"), std::string::npos) << output.str();
 
     const auto& limits = SearchTestAccess::limits(SearchThreadTestAccess::worker(thread_pool()));
-    EXPECT_EQ(limits.nodes, node_limit);
+    EXPECT_EQ(limits.depth, 3);
+    EXPECT_EQ(limits.movetime, Milliseconds{20});
+    EXPECT_EQ(limits.nodes, 1000U);
+    EXPECT_EQ(limits.wtime, Milliseconds{3000});
+    EXPECT_EQ(limits.btime, Milliseconds{4000});
+    EXPECT_EQ(limits.winc, Milliseconds{12});
+    EXPECT_EQ(limits.binc, Milliseconds{13});
+    EXPECT_EQ(limits.movestogo, 5);
+    EXPECT_EQ(limits.mate, 4);
+}
+
+TEST_F(EngineSearchTest, GoPreservesNumericBoundaries) {
+    constexpr auto max_time = std::numeric_limits<Milliseconds::rep>::max();
+    for (NodeCount nodes :
+         {NodeCount{0}, NodeCount{1} << 40, std::numeric_limits<NodeCount>::max()}) {
+        SCOPED_TRACE(nodes);
+        ASSERT_TRUE(execute(std::format(
+            "go depth {} movetime {} nodes +{}",
+            std::numeric_limits<int>::max(),
+            max_time,
+            nodes)));
+        execute("stop");
+        thread_pool().wait();
+        EXPECT_EQ(output.str().find("error:"), std::string::npos) << output.str();
+
+        const auto& limits =
+            SearchTestAccess::limits(SearchThreadTestAccess::worker(thread_pool()));
+        EXPECT_EQ(limits.depth, search::Limits::max_depth);
+        EXPECT_EQ(limits.movetime, Milliseconds{max_time});
+        EXPECT_EQ(limits.nodes, nodes);
+    }
+}
+
+TEST_F(EngineSearchTest, GoRecoversFromMalformedAndRepeatedNumericValues) {
+    const struct {
+        std::string_view command;
+        int depth = search::Limits::max_depth;
+        std::optional<NodeCount> nodes = std::nullopt;
+        std::optional<Milliseconds> movetime = std::nullopt;
+    } cases[] = {
+        {"go depth nodes 42 movetime -50", search::Limits::max_depth, 42, Milliseconds{1}},
+        {"go depth 3 depth +4 depth invalid depth movetime 5 movetime 9 movetime bad "
+         "nodes 3 nodes 7 nodes -1",
+         4,
+         7,
+         Milliseconds{9}},
+        {"go depth 99999999999999999999 nodes 18446744073709551616 "
+         "movetime 99999999999999999999"},
+        {"go depth +3 nodes +-1 movetime 20ms", 3},
+        {"go nodes -0"},
+        {"go nodes -1"},
+        {"go nodes many movetime nodes 0", search::Limits::max_depth, 0},
+        {"go movetime 7 movetime", search::Limits::max_depth, std::nullopt, Milliseconds{7}},
+        {"go nodes 1000nodes"},
+    };
+
+    for (const auto& test_case : cases) {
+        SCOPED_TRACE(test_case.command);
+        ASSERT_TRUE(execute(std::string(test_case.command)));
+        execute("stop");
+        thread_pool().wait();
+        EXPECT_EQ(output.str().find("error:"), std::string::npos) << output.str();
+
+        const auto& limits =
+            SearchTestAccess::limits(SearchThreadTestAccess::worker(thread_pool()));
+        EXPECT_EQ(limits.depth, test_case.depth);
+        EXPECT_EQ(limits.nodes, test_case.nodes);
+        EXPECT_EQ(limits.movetime, test_case.movetime);
+    }
 }
 
 TEST_F(EngineSearchTest, SearchmovesRestrictAndValidateRootMoves) {
@@ -153,6 +264,7 @@ TEST_F(EngineSearchTest, SearchmovesRestrictAndValidateRootMoves) {
     constexpr InvalidCase invalid_cases[] = {
         {"go searchmoves", "missing searchmoves"},
         {"go searchmoves e2e4 e7e5", "invalid searchmove: e7e5"},
+        {"go searchmoves e2e4 depth 3", "invalid searchmove: depth"},
     };
 
     for (const auto& tc : invalid_cases) {
@@ -168,8 +280,8 @@ TEST_F(EngineSearchTest, SearchmovesRestrictAndValidateRootMoves) {
 }
 
 TEST_F(EngineSearchTest, GoWhileSearchInProgressIsRejected) {
-    EXPECT_TRUE(execute("go"));
-    ASSERT_TRUE(wait_for_busy());
+    ASSERT_TRUE(execute("go infinite depth 1"));
+    ASSERT_TRUE(thread_pool().is_searching());
 
     EXPECT_TRUE(execute("go searchmoves invalid"));
     EXPECT_TRUE(execute("stop"));
@@ -180,15 +292,20 @@ TEST_F(EngineSearchTest, GoWhileSearchInProgressIsRejected) {
 }
 
 TEST_F(EngineSearchTest, StateChangingCommandsWhileSearchInProgressAreRejected) {
-    EXPECT_TRUE(execute("go infinite depth 1"));
-    ASSERT_TRUE(wait_for_busy());
+    ASSERT_TRUE(execute("setoption name Hash value 2"));
+    ASSERT_TRUE(execute("go infinite depth 1"));
+    ASSERT_TRUE(thread_pool().is_searching());
 
     EXPECT_TRUE(execute("setoption name Threads value 2"));
+    EXPECT_TRUE(execute("setoption name Hash value 4"));
+    EXPECT_TRUE(execute("setoption name Clear Hash"));
     EXPECT_TRUE(execute("ucinewgame"));
     EXPECT_TRUE(execute("position startpos moves e2e4"));
     EXPECT_TRUE(execute("move d2d4"));
 
     EXPECT_EQ(thread_pool().thread_count(), uci::Options::default_threads);
+    EXPECT_EQ(options().hash, 2);
+    EXPECT_EQ(search::tt.capacity_mb(), 2U);
     EXPECT_EQ(board().to_fen(), board_test::fen::start);
     EXPECT_TRUE(thread_pool().is_searching());
 
@@ -236,9 +353,13 @@ TEST_F(EngineSearchTest, UciNewGameClearsTTAndSearchHeuristics) {
     ASSERT_TRUE(execute("setoption name Threads value 2"));
 
     search::tt.advance_generation();
-    search::tt
-        .store(board().tt_key(), Move(Square::E2, Square::E4), 42, 3, search::TTBound::Exact, 0);
-    ASSERT_TRUE(search::tt.probe(board().tt_key()).record.has_value());
+    search::tt.store(
+        search::tt.probe(board().tt_key(), 0),
+        Move(Square::E2, Square::E4),
+        42,
+        3,
+        search::TTBound::Exact);
+    ASSERT_TRUE(search::tt.probe(board().tt_key(), 0).record.has_value());
     ASSERT_EQ(search::tt.current_generation(), std::uint8_t{1});
 
     const search::OrderingContext context{
@@ -255,7 +376,7 @@ TEST_F(EngineSearchTest, UciNewGameClearsTTAndSearchHeuristics) {
 
     EXPECT_TRUE(execute("ucinewgame"));
 
-    EXPECT_FALSE(search::tt.probe(board().tt_key()).record.has_value());
+    EXPECT_FALSE(search::tt.probe(board().tt_key(), 0).record.has_value());
     EXPECT_EQ(search::tt.current_generation(), std::uint8_t{0});
 
     for (size_t index = 0; index < thread_pool().thread_count(); ++index) {
@@ -277,7 +398,7 @@ TEST_F(EngineSearchTest, PonderSearchWaitsForHitAndPublishesExistingResult) {
 
     EXPECT_TRUE(execute("position fen 7R/8/8/8/8/1K6/8/1k6 w - - 0 1"));
     EXPECT_TRUE(execute("go ponder mate 1 depth 10 nodes 0"));
-    ASSERT_TRUE(wait_for_depth(1));
+    ASSERT_TRUE(wait_for_reported_depth(1));
 
     EXPECT_TRUE(thread_pool().is_searching());
     EXPECT_EQ(count_output_lines_starting_with("bestmove "), 0);
@@ -294,7 +415,7 @@ TEST_F(EngineSearchTest, PonderSearchWaitsForHitAndPublishesExistingResult) {
 
 TEST_F(EngineSearchTest, PonderingIgnoresExhaustedClockUntilHit) {
     EXPECT_TRUE(execute("go ponder wtime 0 btime 0 winc 3000 binc 3000"));
-    ASSERT_TRUE(wait_for_depth(4));
+    ASSERT_TRUE(wait_for_reported_depth(4));
     EXPECT_TRUE(thread_pool().is_searching());
 
     EXPECT_TRUE(execute("ponderhit"));
@@ -308,8 +429,9 @@ TEST_F(EngineSearchTest, MateLimitStopsAfterQualifyingCompletedDepth) {
     EXPECT_TRUE(execute("go mate 2 depth 5"));
     thread_pool().wait();
 
-    const search::RootLine snapshot = SearchThreadTestAccess::worker(thread_pool()).root_snapshot();
-    EXPECT_EQ(snapshot.depth, 3);
+    const search::RootLine result =
+        SearchTestAccess::accepted_result(SearchThreadTestAccess::worker(thread_pool()));
+    EXPECT_EQ(result.depth, 3);
     EXPECT_EQ(count_output_lines_starting_with("bestmove "), 1);
     EXPECT_NE(output.str().find("score mate 2"), std::string::npos) << output.str();
 }
@@ -317,8 +439,8 @@ TEST_F(EngineSearchTest, MateLimitStopsAfterQualifyingCompletedDepth) {
 TEST_F(EngineSearchTest, IsReadyRespondsWhileSearchIsActive) {
     constexpr int ready_requests = 32;
 
-    EXPECT_TRUE(execute("go"));
-    ASSERT_TRUE(wait_for_busy());
+    ASSERT_TRUE(execute("go infinite depth 1"));
+    ASSERT_TRUE(thread_pool().is_searching());
 
     for (int i = 0; i < ready_requests; ++i)
         EXPECT_TRUE(execute("isready"));
@@ -345,29 +467,18 @@ TEST_F(EngineSearchTest, IsReadyRespondsWhileSearchIsActive) {
     EXPECT_EQ(bestmove_lines, 1) << transcript;
 }
 
-struct GoCase {
-    std::string command;
-    std::string output;
-};
-
-class GoTest : public EngineSearchTest, public ::testing::WithParamInterface<GoCase> {};
-
-TEST_P(GoTest, ValidateOutput) {
-    const auto& param = GetParam();
-
-    // Start the search
-    EXPECT_TRUE(execute(param.command));
-
-    // Wait for the search to complete and check output
-    thread_pool().wait();
-    EXPECT_NE(output.str().find(param.output), std::string::npos) << output.str();
+TEST_F(EngineSearchTest, FiniteLimitsPublishOneNonNullBestMove) {
+    for (const auto command : {
+             "go movetime 50",
+             "go nodes 1000",
+             "go wtime 1000 btime 1000",
+             "go wtime 1000 btime 1000 winc 100 binc 100",
+         }) {
+        SCOPED_TRACE(command);
+        output.str("");
+        ASSERT_TRUE(execute(command));
+        thread_pool().wait();
+        EXPECT_EQ(count_output_lines_starting_with("bestmove "), 1) << output.str();
+        EXPECT_EQ(output.str().find("bestmove 0000"), std::string::npos) << output.str();
+    }
 }
-
-INSTANTIATE_TEST_SUITE_P(
-    GoTests,
-    GoTest,
-    ::testing::Values(GoCase{"go depth 3", "bestmove"},
-                      GoCase{"go movetime 50", "bestmove"},
-                      GoCase{"go nodes 1000", "bestmove"},
-                      GoCase{"go wtime 1000 btime 1000", "bestmove"},
-                      GoCase{"go wtime 1000 btime 1000 winc 100 binc 100", "bestmove"}));

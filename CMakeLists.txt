@@ -52,7 +52,6 @@ add_library(latrunculi_lib OBJECT
     src/search/worker.cpp
     src/uci/engine.cpp
     src/uci/options.cpp
-    src/uci/parser.cpp
     src/uci/writer.cpp
 )
 
@@ -105,6 +104,7 @@ if(BUILD_TESTING)
         tests/search/history.test.cpp
         tests/search/instrumentation.test.cpp
         tests/search/limits.test.cpp
+        tests/search/pruning.test.cpp
         tests/search/pv.test.cpp
         tests/search/quiescence.test.cpp
         tests/search/root_search.test.cpp
@@ -119,7 +119,6 @@ if(BUILD_TESTING)
         tests/uci/engine_position.test.cpp
         tests/uci/engine_search.test.cpp
         tests/uci/options.test.cpp
-        tests/uci/parser.test.cpp
         tests/uci/writer.test.cpp
     )
 

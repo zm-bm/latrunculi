@@ -76,14 +76,12 @@ struct SearchState {
     std::optional<Score> static_eval;
     Move excluded_move{NULL_MOVE};
     bool real_move{false};
-    bool pv_enabled{false};
 
     // Inherited by descendants; excluded_move applies only at its own ply.
     bool singular_search_active{false};
 
     void start_singular_search(Move move) noexcept {
         excluded_move = move;
-        pv_enabled = false;
         singular_search_active = true;
     }
 
@@ -95,8 +93,8 @@ struct SearchFrame {
     int ply{0};
     SearchState state;
 
-    // Output for this ply. Disabled searches leave it alone; the caller clears it
-    // when starting a new child buffer. Unused move slots remain uninitialized.
+    // PV nodes produce output; non-PV calls leave this buffer untouched.
+    // Callers clear reused child buffers. Unused move slots remain uninitialized.
     PV pv;
 
     void reset() noexcept {
@@ -104,20 +102,23 @@ struct SearchFrame {
         pv.clear();
     }
 
-    // Recursive output obeys this call's request. Child-buffer preparation
-    // clears pv directly, before choosing whether the child will produce output.
-    void clear_pv() noexcept {
-        if (state.pv_enabled)
-            pv.clear();
-    }
-
-    void update_pv(Move move, const PV& child) noexcept {
-        if (state.pv_enabled)
-            pv.update(move, child);
-    }
-
     bool operator==(const SearchFrame&) const = default;
 };
+
+// Root ordering for one window attempt. Unsearched moves keep their prior order.
+struct RootCandidate {
+    Move root_move{NULL_MOVE};
+    Score value{-scores::inf};
+};
+
+inline bool is_better_root_candidate(const RootCandidate& candidate,
+                                     const RootCandidate& current) noexcept {
+    if (candidate.value == -scores::inf)
+        return false;
+    if (candidate.value != current.value)
+        return candidate.value > current.value;
+    return candidate.root_move.bits < current.root_move.bits;
+}
 
 // Root-search result passed between workers and final reporting.
 struct RootLine {
@@ -127,14 +128,7 @@ struct RootLine {
     int depth{0};
     bool completed{false};
 
-    PV pv;
-
-    void reset_attempt() noexcept {
-        value = -scores::inf;
-        depth = 0;
-        completed = false;
-        pv.clear();
-    }
+    PV pv{};
 
     void complete(int completed_depth, Score score, const PV& child_pv) {
         value = score;

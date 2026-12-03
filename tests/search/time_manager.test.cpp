@@ -10,10 +10,10 @@ namespace {
 
 Limits clock_limits(Milliseconds::rep remaining, Milliseconds::rep increment = 0) {
     Limits limits;
-    limits.set_wtime(remaining);
-    limits.set_btime(remaining);
-    limits.set_winc(increment);
-    limits.set_binc(increment);
+    limits.wtime = Milliseconds{remaining};
+    limits.btime = Milliseconds{remaining};
+    limits.winc = Milliseconds{increment};
+    limits.binc = Milliseconds{increment};
     return limits;
 }
 
@@ -21,14 +21,14 @@ Limits clock_limits(Milliseconds::rep remaining, Milliseconds::rep increment = 0
 
 TEST(TimeManagerTest, UsesSideClockIncrementAndMovesToGo) {
     Limits limits = clock_limits(90000, 500);
-    limits.set_btime(60000);
+    limits.btime = Milliseconds{60000};
     limits.binc.reset();
     EXPECT_EQ(TimeManager(limits, WHITE).soft_limit(), Milliseconds{3450});
     EXPECT_EQ(TimeManager(limits, BLACK).soft_limit(), Milliseconds{1950});
     EXPECT_EQ(TimeManager(limits, WHITE).hard_limit(), Milliseconds{13800});
-    limits.set_movestogo(10);
+    limits.movestogo = 10;
     EXPECT_EQ(TimeManager(limits, WHITE).soft_limit(), Milliseconds{9450});
-    limits.set_movestogo(1);
+    limits.movestogo = 1;
     EXPECT_EQ(TimeManager(limits, WHITE).hard_limit(), Milliseconds{89950});
 }
 
@@ -47,7 +47,7 @@ TEST(TimeManagerTest, ClockCapOverridesMinimumAndHugeIncrement) {
             for (int moves : {1, 10, 30}) {
                 SCOPED_TRACE(::testing::Message() << remaining << '/' << increment << '/' << moves);
                 auto limits = clock_limits(remaining, increment);
-                limits.set_movestogo(moves);
+                limits.movestogo = moves;
                 TimeManager manager{limits, WHITE};
                 const auto cap = Milliseconds{remaining > 50 ? remaining - 50 : 0};
                 const auto expect_capped_budget = [&] {
@@ -72,7 +72,7 @@ TEST(TimeManagerTest, ClockCapOverridesMinimumAndHugeIncrement) {
 TEST(TimeManagerTest, WideClockAndIncrementSaturateSafely) {
     constexpr auto max_time = std::numeric_limits<Milliseconds::rep>::max();
     auto limits = clock_limits(max_time, max_time);
-    limits.set_movestogo(1);
+    limits.movestogo = 1;
     TimeManager manager{limits, WHITE};
     EXPECT_EQ(manager.soft_limit(), Milliseconds{max_time - 50});
     EXPECT_EQ(manager.hard_limit(), Milliseconds{max_time - 50});
@@ -84,10 +84,10 @@ TEST(TimeManagerTest, WideClockAndIncrementSaturateSafely) {
 TEST(TimeManagerTest, ExplicitLimitsDisableFeedbackAndExtensions) {
     std::array<Limits, 4> requests;
     requests.fill(clock_limits(90000));
-    requests[0].set_movetime(1234);
-    requests[1].set_depth(10);
-    requests[2].set_nodes(1000);
-    requests[3].set_mate(2);
+    requests[0].movetime = Milliseconds{1234};
+    requests[1].depth = 10;
+    requests[2].nodes = 1000;
+    requests[3].mate = 2;
     for (size_t i = 0; i < requests.size(); ++i) {
         SCOPED_TRACE(i);
         TimeManager manager{requests[i], WHITE};
@@ -103,7 +103,7 @@ TEST(TimeManagerTest, ExplicitLimitsDisableFeedbackAndExtensions) {
 
 TEST(TimeManagerTest, MovetimeOverridesEvenAnExhaustedClock) {
     auto limits = clock_limits(0);
-    limits.set_movetime(1234);
+    limits.movetime = Milliseconds{1234};
     EXPECT_EQ(TimeManager(limits, WHITE).hard_limit(), Milliseconds{1234});
     EXPECT_FALSE(TimeManager(limits, WHITE).soft_limit());
 }
@@ -111,9 +111,9 @@ TEST(TimeManagerTest, MovetimeOverridesEvenAnExhaustedClock) {
 TEST(TimeManagerTest, UntimedAndInfiniteRequestsHaveNoDeadline) {
     Limits limits;
     EXPECT_FALSE(TimeManager(limits, WHITE).hard_limit());
-    limits.set_wtime(1000);
+    limits.wtime = Milliseconds{1000};
     EXPECT_FALSE(TimeManager(limits, WHITE).hard_limit());
-    limits.set_btime(1000);
+    limits.btime = Milliseconds{1000};
     limits.infinite = true;
     EXPECT_FALSE(TimeManager(limits, WHITE).hard_limit());
     EXPECT_FALSE(TimeManager(limits, WHITE).soft_limit());

@@ -1,5 +1,4 @@
 #include <array>
-#include <optional>
 #include <string>
 #include <utility>
 
@@ -8,80 +7,36 @@
 #include "board/board.hpp"
 #include "core/constants.hpp"
 #include "eval/evaluation.hpp"
-#include "movegen/moves.hpp"
 #include "search/parameters.hpp"
-#include "search/thread_pool.hpp"
 #include "search/tt.hpp"
-#include "search/worker.hpp"
 #include "support/board_fixtures.hpp"
-#include "support/search_reporter.hpp"
-#include "support/search_test_access.hpp"
-#include "support/search_thread_test_access.hpp"
+#include "support/board_snapshot.hpp"
+#include "support/search_fixture.hpp"
 
 namespace search {
 
 namespace {
 
-using NodeType = SearchTestAccess::NodeType;
-
-class QuiescenceTest : public ::testing::Test {
+class QuiescenceTest : public SearchTest {
 protected:
-    RecordingSearchReporter reporter;
-    ThreadPool pool{1, reporter};
-    Worker& worker{SearchThreadTestAccess::worker(pool)};
-    Limits limits;
-    int current_ply{0};
-
-    void SetUp() override {
-        limits.depth = 4;
-        tt.clear();
-    }
-
     void load(const Board& board) {
         tt.clear();
-        worker.configure_search(board, limits, SearchClock::now());
-        SearchTestAccess::reset(worker);
-        current_ply = 0;
+        configure(board);
     }
 
-    Board& position() { return SearchTestAccess::board(worker); }
-    int& ply() { return current_ply; }
-
     Score search(Score alpha, Score beta) {
-        return SearchTestAccess::quiescence<NodeType::NonPv>(worker, alpha, beta, nullptr, ply());
+        return SearchTestAccess::quiescence<NodeType::NonPv>(worker, alpha, beta, ply());
     }
 
     Score pv_search(Score alpha, Score beta, PV& pv) {
-        return SearchTestAccess::quiescence<NodeType::Pv>(worker, alpha, beta, &pv, ply());
+        const Score value = SearchTestAccess::quiescence<NodeType::Pv>(worker, alpha, beta, ply());
+        pv = SearchTestAccess::frames(worker)[ply()].pv;
+        return value;
     }
 
     Score depth_zero(Score alpha, Score beta) {
-        return SearchTestAccess::alphabeta<NodeType::NonPv>(worker, alpha, beta, 0, nullptr, ply());
+        return SearchTestAccess::alphabeta<NodeType::NonPv>(worker, alpha, beta, 0, ply());
     }
-
-    Move find_move(std::string_view move_string) {
-        return movegen::UnscoredMoves(position()).next_matching([&](Move move) {
-            return move.str() == move_string;
-        });
-    }
-
-    template <typename Fn>
-    auto with_move(Move move, Fn&& fn) {
-        position().make(move);
-        ++ply();
-        auto result = fn();
-        position().unmake();
-        --ply();
-        return result;
-    }
-
-    std::optional<TTRecord> record() const {
-        return tt.probe(SearchTestAccess::board(worker).tt_key()).record;
-    }
-
-#if LATRUNCULI_SEARCH_STATS
-    const Counters& counters() { return SearchTestAccess::instrumentation(worker).raw_counters(); }
-#endif
 };
 
 } // namespace
@@ -119,9 +74,12 @@ TEST_F(QuiescenceTest, TerminatesDrawAndMaxPlyWithoutTtStore) {
     ply() = engine::max_search_ply;
     auto& terminal = SearchTestAccess::frames(worker)[ply()];
     terminal.pv.update(Move{E2, E4}, PV{});
+    const PV saved_pv = terminal.pv;
+    EXPECT_EQ(search(-scores::inf, scores::inf), eval::evaluate(position()));
+    EXPECT_EQ(terminal.pv, saved_pv);
+    SearchTestAccess::set_nodes(worker, 0);
     PV pv;
     EXPECT_EQ(pv_search(-scores::inf, scores::inf, pv), eval::evaluate(position()));
-    EXPECT_TRUE(terminal.state.pv_enabled);
     EXPECT_TRUE(terminal.pv.empty());
     EXPECT_TRUE(pv.empty());
     EXPECT_EQ(worker.node_count(), 1U);
@@ -148,7 +106,7 @@ TEST_F(QuiescenceTest, AdjudicatesFiftyMoveBoundaryBeforeTtAndMaxPly) {
         Board board{tc.fen};
         load(board);
         ply() = tc.search_ply;
-        tt.store(position().tt_key(), NULL_MOVE, 1234, 8, TTBound::Exact, ply());
+        tt.store(tt.probe(position().tt_key(), ply()), NULL_MOVE, 1234, 8, TTBound::Exact);
         EXPECT_EQ(search(-1, 0), tc.value);
         PV pv;
         EXPECT_EQ(pv_search(-scores::inf, scores::inf, pv), tc.value);
@@ -164,7 +122,7 @@ TEST_F(QuiescenceTest, StandPatFailHighStoresLowerBound) {
 
     const auto stored = record();
     ASSERT_TRUE(stored.has_value());
-    EXPECT_EQ(stored->score_at_ply(ply()), static_eval);
+    EXPECT_EQ(stored->score, static_eval);
     EXPECT_EQ(stored->depth, 0);
     EXPECT_EQ(stored->bound, TTBound::LowerBound);
     EXPECT_EQ(stored->move, NULL_MOVE);
@@ -178,7 +136,9 @@ TEST_F(QuiescenceTest, HandlesCheckEvasionsAndCheckmate) {
     const Score expected = -with_move(evasion, [&] { return search(-scores::inf, scores::inf); });
 
     load(evasion_board);
+    const auto before = board_test::snapshot_board(position());
     EXPECT_EQ(search(-scores::inf, scores::inf), expected);
+    board_test::expect_same_board_snapshot(position(), before);
 
     Board mate{"7k/6Q1/6K1/8/8/8/8/8 b - - 0 1"};
     load(mate);
@@ -187,7 +147,7 @@ TEST_F(QuiescenceTest, HandlesCheckEvasionsAndCheckmate) {
 
     const auto stored = record();
     ASSERT_TRUE(stored.has_value());
-    EXPECT_EQ(stored->score, -scores::mate);
+    EXPECT_EQ(stored->score, -scores::mate + ply());
     EXPECT_EQ(stored->bound, TTBound::Exact);
     EXPECT_EQ(stored->move, NULL_MOVE);
 }
@@ -195,6 +155,7 @@ TEST_F(QuiescenceTest, HandlesCheckEvasionsAndCheckmate) {
 TEST_F(QuiescenceTest, PvSearchRebuildsContinuationWithRetainedTt) {
     Board board{"k7/8/8/8/8/8/4r3/K2Q4 w - - 0 1"};
     load(board);
+    const auto before = board_test::snapshot_board(position());
     const Move capture = find_move("d1e2");
     ASSERT_FALSE(capture.is_null());
 
@@ -211,6 +172,16 @@ TEST_F(QuiescenceTest, PvSearchRebuildsContinuationWithRetainedTt) {
     EXPECT_EQ(pv_search(-scores::inf, scores::inf, warm_pv), value);
     ASSERT_EQ(warm_pv.size(), 1);
     EXPECT_EQ(warm_pv.front(), capture);
+    board_test::expect_same_board_snapshot(position(), before);
+}
+
+TEST_F(QuiescenceTest, QuietPositionHasEmptyPvAndRemainsUnchanged) {
+    load(Board{});
+    const auto before = board_test::snapshot_board(position());
+    PV pv;
+    EXPECT_EQ(pv_search(-scores::inf, scores::inf, pv), eval::evaluate(position()));
+    EXPECT_TRUE(pv.empty());
+    board_test::expect_same_board_snapshot(position(), before);
 }
 
 TEST_F(QuiescenceTest, UsesEligibleTtCutoffs) {
@@ -232,7 +203,7 @@ TEST_F(QuiescenceTest, UsesEligibleTtCutoffs) {
         SCOPED_TRACE(tc.name);
         Board board{board_test::fen::quiet_black_to_move};
         load(board);
-        tt.store(position().tt_key(), NULL_MOVE, tc.score, 0, tc.bound, ply());
+        tt.store(tt.probe(position().tt_key(), ply()), NULL_MOVE, tc.score, 0, tc.bound);
         EXPECT_EQ(search(tc.alpha, tc.beta), tc.score);
 
 #if LATRUNCULI_SEARCH_STATS
@@ -253,7 +224,11 @@ TEST_F(QuiescenceTest, IgnoresQuietNoncheckingTtMove) {
     const Move quiet{E2, E3};
     ASSERT_TRUE(position().is_pseudo_legal(quiet));
     ASSERT_FALSE(position().is_capture(quiet));
-    tt.store(position().tt_key(), quiet, -scores::inf + 1000, 0, TTBound::LowerBound, ply());
+    tt.store(tt.probe(position().tt_key(), ply()),
+             quiet,
+             -scores::inf + 1000,
+             0,
+             TTBound::LowerBound);
 
     EXPECT_EQ(search(-scores::inf, scores::inf), baseline);
 }
@@ -305,7 +280,7 @@ TEST_F(QuiescenceTest, PvNodeIgnoresLowerTtBound) {
     const Score bogus = beta + 25;
 
     load(board);
-    tt.store(position().tt_key(), NULL_MOVE, bogus, 0, TTBound::LowerBound, ply());
+    tt.store(tt.probe(position().tt_key(), ply()), NULL_MOVE, bogus, 0, TTBound::LowerBound);
     PV pv;
     EXPECT_EQ(pv_search(alpha, beta, pv), baseline);
 }
@@ -326,8 +301,11 @@ TEST_F(QuiescenceTest, PvNodePropagatesToChildTtPolicy) {
     const Move capture = find_move("d1e2");
     ASSERT_FALSE(capture.is_null());
     with_move(capture, [&] {
-        tt.store(position().tt_key(), NULL_MOVE, -static_eval + 10, 0, TTBound::LowerBound, ply());
-        return 0;
+        tt.store(tt.probe(position().tt_key(), ply()),
+                 NULL_MOVE,
+                 -static_eval + 10,
+                 0,
+                 TTBound::LowerBound);
     });
 
     PV pv;
@@ -352,12 +330,12 @@ TEST_F(QuiescenceTest, CaptureGainPruningReturnsUpperEstimateWithoutPv) {
     const auto stored = record();
     ASSERT_TRUE(stored);
     EXPECT_EQ(stored->bound, TTBound::UpperBound);
-    EXPECT_EQ(stored->score_at_ply(ply()), estimate);
+    EXPECT_EQ(stored->score, estimate);
 }
 
 TEST_F(QuiescenceTest, CaptureGainScalesSharedPricesAtPruningBoundary) {
     // Integer-scaled capture gains for pawn, knight, bishop, rook, and queen.
-    for (const auto [symbol, gain] :
+    for (const auto& [symbol, gain] :
          {std::pair{'p', 171}, {'n', 617}, {'b', 660}, {'r', 1124}, {'q', 2119}}) {
         SCOPED_TRACE(symbol);
         const Board board{std::string("1n2k1nr/8/8/3") + symbol + "4/4P3/8/8/RN2K1N1 w - - 0 1"};
@@ -398,7 +376,7 @@ TEST_F(QuiescenceTest, CapturePruningRequiresQueenOrMultipleNonPawnPieces) {
 
 TEST_F(QuiescenceTest, CapturePruningChecksOpponentsRemainingMaterial) {
     for (const char victim : {'n', 'b', 'r', 'q'}) {
-        for (const auto [remaining, prunes] :
+        for (const auto& [remaining, prunes] :
              {std::pair{"4k3", false},
               {"1n2k3", false},
               {"4k2r", false},

@@ -28,7 +28,7 @@ void Worker::build_root_candidates() {
 
     for (Move move = moves.next(); !move.is_null(); move = moves.next()) {
         if (limits.allows_root_move(move))
-            root_candidates.push_back(RootLine{.root_move = move, .value = -scores::inf});
+            root_candidates.push_back(RootCandidate{.root_move = move});
     }
 }
 
@@ -87,20 +87,18 @@ bool Worker::search_root_depth(int depth, Score previous_value) {
     int retry_depth = depth;
 
     while (!stop_requested()) {
-        // Keep root order but clear stale attempt state.
-        for (RootLine& line : root_candidates) {
-            line.reset_attempt();
-        }
+        // Keep root order but clear stale attempt scores.
+        for (RootCandidate& candidate : root_candidates)
+            candidate.value = -scores::inf;
 
         // Search this attempt while retaining the nominal iteration depth.
-        if (!search_root_window(retry_depth, depth, alpha, beta))
+        const auto best_line = search_root_window(retry_depth, depth, alpha, beta);
+        if (!best_line)
             return false;
 
-        // Promote the best completed root line.
-        std::stable_sort(root_candidates.begin(), root_candidates.end(), is_better_root_line);
-        const RootLine& best_line = root_candidates.front();
-        assert(best_line.has_completed_depth());
-        const Score value = best_line.value;
+        std::stable_sort(root_candidates.begin(), root_candidates.end(), is_better_root_candidate);
+        assert(best_line->has_completed_depth());
+        const Score value = best_line->value;
         assert(value > -scores::inf && value < scores::inf);
 
         if (value <= alpha) {
@@ -117,10 +115,9 @@ bool Worker::search_root_depth(int depth, Score previous_value) {
                 : std::max(1, depth - 1);
         } else {
             // Window hit: accept and publish the completed depth.
-            accepted_result = best_line;
-            publish_root_snapshot();
+            accepted_result = *best_line;
             if (is_main_worker())
-                report_root_progress(accepted_result);
+                report_root_progress(accepted_result, true);
             return true;
         }
 
@@ -133,7 +130,11 @@ bool Worker::search_root_depth(int depth, Score previous_value) {
 }
 
 // Fixed-window root pass. Caller owns attempt reset and result ordering.
-bool Worker::search_root_window(int search_depth, int nominal_depth, Score alpha, Score beta) {
+std::optional<RootLine> Worker::search_root_window(
+    int search_depth,
+    int nominal_depth,
+    Score alpha,
+    Score beta) {
     assert(!root_candidates.empty());
     assert(search_depth >= 1);
     assert(nominal_depth >= search_depth);
@@ -141,11 +142,12 @@ bool Worker::search_root_window(int search_depth, int nominal_depth, Score alpha
 
     int move_count = 0;
     bool has_pv_move = false;
+    RootLine best_line;
 
     // Preserve caller order for iterative deepening and aspiration retries.
-    for (RootLine& line : root_candidates) {
-        assert(line.has_root_move());
-        const Move root_move = line.root_move;
+    for (RootCandidate& candidate : root_candidates) {
+        const Move root_move = candidate.root_move;
+        assert(!root_move.is_null());
         assert(board.is_legal_pseudo_move(root_move));
 
         ++move_count;
@@ -159,15 +161,12 @@ bool Worker::search_root_window(int search_depth, int nominal_depth, Score alpha
         child->state.singular_search_active = false;
         Score value;
         if (move_count == 1 || !has_pv_move) {
-            child->state.pv_enabled = true;
             value = -alphabeta<NodeType::Pv>(-beta, -alpha, search_depth - 1, child);
         } else {
-            child->state.pv_enabled = false;
             value = -alphabeta<NodeType::NonPv>(-alpha - 1, -alpha, search_depth - 1, child);
             if (!stop_requested() && value > alpha) {
                 stats.pvs_research(child->ply);
                 child->pv.clear();
-                child->state.pv_enabled = true;
                 value = -alphabeta<NodeType::Pv>(-beta, -alpha, search_depth - 1, child);
             }
         }
@@ -176,28 +175,35 @@ bool Worker::search_root_window(int search_depth, int nominal_depth, Score alpha
 
         // Do not record partial root-line state after a stop.
         if (stop_requested())
-            return false;
+            return std::nullopt;
 
-        line.complete(nominal_depth, value, child->pv);
+        candidate.value = value;
+        if (move_count > 1 && has_pv_move && value == alpha && alpha > -scores::inf) {
+            // Keep the full-window alpha raiser ordered first on scout ties.
+            candidate.value = alpha - 1;
+        }
+
+        if (!best_line.has_completed_depth()
+            || is_better_root_candidate(candidate, {best_line.root_move, best_line.value})) {
+            best_line.root_move = root_move;
+            best_line.complete(nominal_depth, candidate.value, child->pv);
+        }
 
         // Let aspiration handle the fail-high window miss.
         if (value >= beta)
-            return true;
+            return best_line;
 
         if (value > alpha) {
             // A new root move improved alpha.
             if (is_main_worker())
-                report_root_progress(line);
+                report_root_progress(best_line);
 
             alpha = value;
             has_pv_move = true;
-        } else if (move_count > 1 && has_pv_move && value == alpha && alpha > -scores::inf) {
-            // Keep the full-window alpha raiser ordered first on scout ties.
-            line.value = alpha - 1;
         }
     }
 
-    return true;
+    return best_line;
 }
 
 } // namespace search

@@ -2,7 +2,6 @@
 
 #include <array>
 #include <atomic>
-#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -12,7 +11,6 @@
 #include "search/history.hpp"
 #include "search/instrumentation.hpp"
 #include "search/limits.hpp"
-#include "search/reporter.hpp"
 #include "search/search_state.hpp"
 #include "search/time_manager.hpp"
 
@@ -27,23 +25,21 @@ class Thread;
 class Worker {
 public:
     Worker() = delete;
-    Worker(int id, Reporter& reporter, ThreadPool& pool);
+    Worker(int id, ThreadPool& pool);
     Worker(const Worker&) = delete;
     Worker& operator=(const Worker&) = delete;
     Worker(Worker&&) = delete;
     Worker& operator=(Worker&&) = delete;
 
-    // Thread-facing lifecycle.
-    void configure_search(const Board& root_board, Limits limits, TimePoint start_time);
-    Score search();
+    // Thread-facing lifecycle. Configuration requires normalized limits.
+    void configure_search(const Board& root_board, const Limits& limits, TimePoint start_time);
     void request_stop() noexcept;
 
-    // ThreadPool-facing progress and results.
+    // ThreadPool-facing progress.
     NodeCount node_count() const noexcept;
-    RootLine root_snapshot() const;
 
 private:
-    // Compile-time search policy, independent of a call's PV-output request.
+    // Compile-time search policy and PV collection.
     enum class NodeType { Pv, NonPv };
 
     // Current position.
@@ -52,7 +48,7 @@ private:
     // Root-search state: current candidates and the last accepted result.
     int root_iteration_depth{0};
     RootLine accepted_result;
-    std::vector<RootLine> root_candidates;
+    std::vector<RootCandidate> root_candidates;
 
     // Persistent ordering memory.
     History history;
@@ -70,24 +66,19 @@ private:
     std::atomic<NodeCount> nodes{0};
     Instrumentation<> stats;
 
-    // Non-owning shared services. Both must outlive this worker.
-    Reporter& reporter;
+    // Owning pool supplies search coordination and the shared reporter.
     ThreadPool& thread_pool;
     const int worker_id;
 
     // Search control state.
     std::atomic<bool> stop_requested_flag{false};
 
-    // Synchronized result publication.
-    mutable std::mutex published_result_mutex;
-    RootLine published_result;
-
     // Reporting state for this search.
     std::optional<RootLine> last_reported_result;
-    std::optional<Move> pending_best_move;
 
     // Search lifecycle.
     void reset_search_state();
+    std::optional<Move> search();
     void clear_search_heuristics();
     void wait_for_stop() const noexcept;
 
@@ -97,20 +88,22 @@ private:
     void search_root();
     bool should_search_root_depth(int depth) const noexcept;
     bool search_root_depth(int depth, Score previous_value);
-    bool search_root_window(int search_depth, int nominal_depth, Score alpha, Score beta);
+    std::optional<RootLine> search_root_window(
+        int search_depth,
+        int nominal_depth,
+        Score alpha,
+        Score beta);
 
     // Recursive search. (search.cpp)
     template <NodeType Node = NodeType::NonPv>
     Score alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame);
-    template <NodeType Node = NodeType::NonPv, bool UseTt = true>
+    template <NodeType Node = NodeType::NonPv>
     Score quiescence(Score alpha, Score beta, SearchFrame* frame);
 
     // Root results and reporting. (worker.cpp)
-    void prepare_final_result();
-    void publish_final_result();
-    void report_root_progress(const RootLine& line);
-    void clear_root_snapshot();
-    void publish_root_snapshot();
+    Move prepare_final_result();
+    void publish_final_result(Move best_move);
+    void report_root_progress(const RootLine& line, bool iteration_complete = false);
 
     // Accounting and limits.
     Milliseconds runtime() const;

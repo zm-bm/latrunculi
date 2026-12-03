@@ -10,9 +10,9 @@
 
 #include "board/board.hpp"
 #include "search/limits.hpp"
+#include "search/parameters.hpp"
 #include "search/reporter.hpp"
 #include "search/thread_pool.hpp"
-#include "search/tt.hpp"
 #include "uci/engine.hpp"
 
 namespace cli {
@@ -32,59 +32,34 @@ constexpr std::array bench_positions = {
 
 class Reporter final : public search::Reporter {
 public:
-    void report_progress(const search::RootLine&, const Board&, NodeCount nodes, Milliseconds)
-        override {
-        final_nodes = nodes;
-        reported = true;
-    }
-
-    void report_best_move(Move move) override { best_move = move; }
+    void report_progress(const search::RootLine&, NodeCount, Milliseconds) override {}
+    void report_best_move(Move) override {}
     void report_diagnostic(std::string_view) override {}
-
-    void reset() {
-        final_nodes = 0;
-        best_move = NULL_MOVE;
-        reported = false;
-    }
-
-    [[nodiscard]]
-    NodeCount nodes() const {
-        if (!reported || best_move.is_null())
-            throw std::runtime_error("search did not publish a complete result");
-        return final_nodes;
-    }
-
-private:
-    NodeCount final_nodes{0};
-    Move best_move{NULL_MOVE};
-    bool reported{false};
 };
 
 void print_usage(std::ostream& diagnostics, const char* executable) {
-    diagnostics << "Usage: " << executable << " [bench]\n";
+    diagnostics << "Usage: " << executable << " [bench";
+    diagnostics << "]\n";
 }
 
 void run_benchmark(std::ostream& output) {
     Reporter reporter;
     search::ThreadPool thread_pool(1, reporter);
     search::Limits limits;
-    limits.set_depth(bench_depth);
+    limits.depth = bench_depth;
 
-    search::tt.resize(bench_hash_mb);
+    thread_pool.resize_hash(bench_hash_mb);
 
     NodeCount aggregate_nodes = 0;
     const auto start = std::chrono::steady_clock::now();
 
     for (const std::string_view fen : bench_positions) {
         Board board(fen);
-        reporter.reset();
-        thread_pool.clear_search_heuristics();
-        search::tt.clear();
+        thread_pool.clear_search_state();
 
-        if (!thread_pool.start_search(board, limits))
-            throw std::runtime_error("failed to start benchmark search");
+        thread_pool.start_search(board, limits);
         thread_pool.wait();
-        aggregate_nodes += reporter.nodes();
+        aggregate_nodes += thread_pool.nodes_searched();
     }
 
     const auto elapsed = std::chrono::steady_clock::now() - start;

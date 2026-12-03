@@ -74,21 +74,16 @@ template <Worker::NodeType Node>
 Score Worker::alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame) {
     const int ply = frame->ply;
     auto& state = frame->state;
-    /*
-     * PV reset and stop checks.
-     * Clear the PV and check whether the search should stop.
-     */
-    frame->clear_pv();
+    // Clear the PV and check whether the search should stop.
+    if constexpr (Node == NodeType::Pv)
+        frame->pv.clear();
 
     if (should_poll_search_limits())
         poll_search_limits();
     if (stop_requested())
         return alpha;
 
-    /*
-     * Draws and ply limit.
-     * Return for a draw or the ply limit before entering the main search.
-     */
+    // Return for a draw or the ply limit before entering the main search.
     const bool drawn = board.is_draw(ply);
 
     if (drawn) {
@@ -103,10 +98,7 @@ Score Worker::alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame) 
         return eval::evaluate(board);
     }
 
-    /*
-     * Frame setup and quiescence.
-     * Set up the frame, then use quiescence at depth zero or below. It counts its own nodes.
-     */
+    // Set up the frame, then use quiescence at depth zero or below. It counts its own nodes.
     const Move excluded_move = state.excluded_move;
     // An excluded search tests alternatives with restricted pruning and no TT cutoffs,
     // TT stores, or history learning at this node.
@@ -120,42 +112,32 @@ Score Worker::alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame) 
     increment_nodes();
     stats.node(ply);
 
-    /*
-     * Mate-distance limits and TT lookup.
-     * Limit the window to possible mate scores, then check for a usable TT bound.
-     */
+    // Limit the window to possible mate scores, then check for a usable TT bound.
     alpha = std::max(alpha, -scores::mate + ply);
     beta = std::min(beta, scores::mate - ply - 1);
     if (alpha >= beta)
         return alpha;
 
     const Score original_alpha = alpha;
-    const PositionKey tt_key = board.tt_key();
     Move tt_move = NULL_MOVE;
 
     stats.main_tt_probe(ply);
-    const auto tt_probe = tt.probe(tt_key);
+    const auto tt_probe = tt.probe(board.tt_key(), ply);
     const auto& tt_record = tt_probe.record;
     if (tt_record) {
         stats.main_tt_hit(ply);
 
         const TTRecord& record = *tt_record;
-        const Score tt_score = record.score_at_ply(ply);
         // A TT score has no continuation; PV nodes must search.
-        if (!excluded_search
-            && Node == NodeType::NonPv
-            && record.can_cutoff(tt_score, depth, alpha, beta)) {
+        if (!excluded_search && Node == NodeType::NonPv && record.can_cutoff(depth, alpha, beta)) {
             stats.main_tt_cutoff(ply);
-            return tt_score;
+            return record.score;
         }
 
         tt_move = record.move;
     }
 
-    /*
-     * Static evaluation and early pruning.
-     * Non-PV nodes keep an evaluation for pruning and TT storage; PV nodes leave it unset.
-     */
+    // Non-PV nodes keep an evaluation for pruning and TT storage; PV nodes leave it unset.
     const bool in_check = board.is_check();
     const Color side = board.side_to_move();
     bool quiet_futility = false;
@@ -185,10 +167,7 @@ Score Worker::alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame) 
             && tt_move.is_null();
         if (razor_candidate && static_eval + parameters.razor_margin[depth] <= alpha) {
             stats.razor_try(ply);
-            const bool pv_enabled = state.pv_enabled;
-            state.pv_enabled = false;
             const Score value = quiescence<NodeType::NonPv>(alpha - 1, alpha, frame);
-            state.pv_enabled = pv_enabled;
             if (stop_requested())
                 return alpha;
             if (value < alpha) {
@@ -201,7 +180,7 @@ Score Worker::alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame) 
         const bool tt_upper_veto = tt_record
             && tt_record->depth >= depth
             && tt_record->bound == TTBound::UpperBound
-            && tt_record->score_at_ply(ply) < beta;
+            && tt_record->score < beta;
 
         // Reverse futility: return when the evaluation remains above beta after its margin.
         const bool reverse_futility_candidate = !excluded_search
@@ -238,7 +217,6 @@ Score Worker::alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame) 
 
             board.make_null(prefetch_child_tt);
             (frame + 1)->state.singular_search_active = state.singular_search_active;
-            (frame + 1)->state.pv_enabled = false;
             const Score value =
                 -alphabeta<NodeType::NonPv>(-beta, -beta + 1, depth - reduction, frame + 1);
             // Restore the parent position before checking the result or stop request.
@@ -261,10 +239,7 @@ Score Worker::alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame) 
             && static_eval + parameters.futility_margin[depth] <= alpha;
     }
 
-    /*
-     * Singular search.
-     * Search without the TT move to decide whether to extend it or take a multicut.
-     */
+    // Search without the TT move to decide whether to extend it or take a multicut.
     bool singular_extension = false;
 
     const bool within_singular_limits = depth >= SingularMinDepth
@@ -279,7 +254,7 @@ Score Worker::alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame) 
         && !after_null_move(board, ply)
         && tt_record->depth >= depth - SingularTtDepthSlack
         && (tt_record->bound == TTBound::Exact || tt_record->bound == TTBound::LowerBound)) {
-        const Score tt_score = tt_record->score_at_ply(ply);
+        const Score tt_score = tt_record->score;
         // Fixed parameter normalization; independent of tuned piece prices.
         const Score singular_beta =
             tt_score - std::max(1, 103 * depth / parameters.singular_margin_divisor);
@@ -323,10 +298,7 @@ Score Worker::alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame) 
     if (stop_requested())
         return alpha;
 
-    /*
-     * Move preparation.
-     * Set up ordered moves and history learning for this node.
-     */
+    // Set up ordered moves and history learning for this node.
     int move_count = 0;
     Score best_value = -scores::inf;
     Move best_move = NULL_MOVE;
@@ -349,10 +321,7 @@ Score Worker::alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame) 
         ++move_count;
         const bool first_legal = move_count == 1;
 
-        /*
-         * Move pruning and reductions.
-         * Read parent history before making the move, then check whether it gives check.
-         */
+        // Read parent history before making the move, then check whether it gives check.
         const bool is_promotion = move.type() == MOVE_PROM;
         const bool is_capture = board.is_capture(move);
         const bool is_quiet = !is_capture && !is_promotion;
@@ -448,16 +417,12 @@ Score Worker::alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame) 
         }
         stats.capture_lmr(capture_adjustment, raw_capture_history, base_reduction, reduction);
 
-        /*
-         * Recursive search.
-         * Scout reduced moves and later PV moves before a full-depth search.
-         */
+        // Scout reduced moves and later PV moves before a full-depth search.
         const bool scout = reduction > 0 || (Node == NodeType::Pv && !first_legal);
         Score value;
         if (scout) {
             if (reduction > 0)
                 stats.lmr_try(ply);
-            child->state.pv_enabled = false;
             value = -alphabeta<NodeType::NonPv>(-alpha - 1, -alpha, child_depth - reduction, child);
         }
 
@@ -472,14 +437,10 @@ Score Worker::alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame) 
                     child->pv.clear();
                 }
             }
-            child->state.pv_enabled = Node == NodeType::Pv && state.pv_enabled;
             value = -alphabeta<Node>(-beta, -alpha, child_depth, child);
         }
 
-        /*
-         * Move results.
-         * Restore the parent position before stop checks, learning, PV updates, or TT stores.
-         */
+        // Restore the parent position before stop checks, learning, PV updates, or TT stores.
         board.unmake();
 
         if (stop_requested())
@@ -489,18 +450,12 @@ Score Worker::alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame) 
             if (learning)
                 learning->learn_from_cutoff(move, is_capture);
 
-            frame->update_pv(move, child->pv);
+            if constexpr (Node == NodeType::Pv)
+                frame->pv.update(move, child->pv);
 
             stats.beta_cutoff(ply, move_count);
             if (!excluded_search)
-                tt.store(tt_probe.writer,
-                         tt_key,
-                         move,
-                         value,
-                         depth,
-                         TTBound::LowerBound,
-                         ply,
-                         static_eval);
+                tt.store(tt_probe, move, value, depth, TTBound::LowerBound, static_eval);
             return value;
         }
 
@@ -512,64 +467,48 @@ Score Worker::alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame) 
 
             if (value > alpha) {
                 alpha = value;
-                frame->update_pv(move, child->pv);
+                if constexpr (Node == NodeType::Pv)
+                    frame->pv.update(move, child->pv);
             }
         }
     }
 
-    /*
-     * Final node result.
-     * Handle an empty move list, otherwise store the best score and its bound.
-     */
+    // Handle an empty move list, otherwise store the best score and its bound.
     if (move_count == 0) {
         // Excluding the only move does not make the actual position terminal.
         if (excluded_search)
             return original_alpha;
         best_value = in_check ? -scores::mate + ply : scores::draw;
-        tt.store(tt_probe.writer,
-                 tt_key,
-                 NULL_MOVE,
-                 best_value,
-                 depth,
-                 TTBound::Exact,
-                 ply,
-                 static_eval);
+        tt.store(tt_probe, NULL_MOVE, best_value, depth, TTBound::Exact, static_eval);
         return best_value;
     }
 
     if (!excluded_search)
-        tt.store(tt_probe.writer,
-                 tt_key,
+        tt.store(tt_probe,
                  best_move,
                  best_value,
                  depth,
                  tt_bound_for_window(best_value, original_alpha, beta),
-                 ply,
                  static_eval);
 
     return best_value;
 }
 
 // Quiescence search for tactical depth-zero nodes.
-template <Worker::NodeType Node, bool UseTt>
+template <Worker::NodeType Node>
 Score Worker::quiescence(Score alpha, Score beta, SearchFrame* frame) {
     const int ply = frame->ply;
     auto& state = frame->state;
-    /*
-     * PV reset and stop checks.
-     * Clear the PV and check whether the search should stop.
-     */
-    frame->clear_pv();
+    // Clear the PV and check whether the search should stop.
+    if constexpr (Node == NodeType::Pv)
+        frame->pv.clear();
 
     if (should_poll_search_limits())
         poll_search_limits();
     if (stop_requested())
         return alpha;
 
-    /*
-     * Node counting and terminal exits.
-     * Count this node, then return for a draw or the ply limit.
-     */
+    // Count this node, then return for a draw or the ply limit.
     increment_nodes();
     stats.qnode(ply);
 
@@ -579,37 +518,24 @@ Score Worker::quiescence(Score alpha, Score beta, SearchFrame* frame) {
     if (ply >= engine::max_search_ply)
         return eval::evaluate(board);
 
-    /*
-     * TT lookup.
-     * Check for a usable bound and retain the TT move for ordering.
-     */
+    // Check for a usable bound and retain the TT move for ordering.
     const Score original_alpha = alpha;
-    const PositionKey tt_key = board.tt_key();
     Move tt_move = NULL_MOVE;
-    TTProbe tt_probe;
+    stats.q_tt_probe(ply);
+    const TTProbe tt_probe = tt.probe(board.tt_key(), ply);
     const auto& tt_record = tt_probe.record;
+    if (tt_record) {
+        stats.q_tt_hit(ply);
 
-    if constexpr (UseTt) {
-        stats.q_tt_probe(ply);
-        tt_probe = tt.probe(tt_key);
-        if (tt_record) {
-            stats.q_tt_hit(ply);
-
-            const Score tt_score = tt_record->score_at_ply(ply);
-            if (Node == NodeType::NonPv
-                && tt_record->can_cutoff(tt_score, QuiescenceTtDepth, alpha, beta)) {
-                stats.q_tt_cutoff(ply);
-                return tt_score;
-            }
-
-            tt_move = tt_record->move;
+        if (Node == NodeType::NonPv && tt_record->can_cutoff(QuiescenceTtDepth, alpha, beta)) {
+            stats.q_tt_cutoff(ply);
+            return tt_record->score;
         }
+
+        tt_move = tt_record->move;
     }
 
-    /*
-     * Stand pat.
-     * Outside check, use the static evaluation to try a cutoff or raise alpha.
-     */
+    // Outside check, use the static evaluation to try a cutoff or raise alpha.
     const bool in_check = board.is_check();
     int move_count = 0;
     Score best_value = -scores::inf;
@@ -622,16 +548,12 @@ Score Worker::quiescence(Score alpha, Score beta, SearchFrame* frame) {
             : eval::evaluate(board);
         best_value = static_eval;
         if (best_value >= beta) {
-            if constexpr (UseTt) {
-                tt.store(tt_probe.writer,
-                         tt_key,
-                         NULL_MOVE,
-                         best_value,
-                         QuiescenceTtDepth,
-                         TTBound::LowerBound,
-                         ply,
-                         static_eval);
-            }
+            tt.store(tt_probe,
+                     NULL_MOVE,
+                     best_value,
+                     QuiescenceTtDepth,
+                     TTBound::LowerBound,
+                     static_eval);
             return best_value;
         }
         if (best_value > alpha)
@@ -647,17 +569,14 @@ Score Worker::quiescence(Score alpha, Score beta, SearchFrame* frame) {
     for (Move move = moves.next(); !move.is_null(); move = moves.next()) {
         ++move_count;
 
-        /*
-         * Capture pruning.
-         * Use material values to estimate whether a capture can improve alpha.
-         */
+        // Use material values to estimate whether a capture can improve alpha.
         if (!in_check
             && move != tt_move
             && move.type() == BASIC_MOVE
             && alpha > -scores::mate_bound
             && beta < scores::mate_bound) {
             const PieceType victim = board.captured_piece_type(move);
-            // Scale shared exchange prices for the NNUE capture-gain estimate.
+            // Exchange-price estimate in NNUE units: (5/3) * (208/202) = 520/303.
             const Score capture_gain_estimate = static_eval
                 + parameters.piece_values[victim] * 520 / 303
                 + parameters.qcapture_margin;
@@ -674,33 +593,21 @@ Score Worker::quiescence(Score alpha, Score beta, SearchFrame* frame) {
         }
 
         // Search the child position.
-        board.make(move, UseTt ? prefetch_child_tt : nullptr);
+        board.make(move, prefetch_child_tt);
 
-        child->state.pv_enabled = state.pv_enabled;
-        const Score value = -quiescence<Node, UseTt>(-beta, -alpha, child);
+        const Score value = -quiescence<Node>(-beta, -alpha, child);
 
-        /*
-         * Move results.
-         * Restore the parent position before stop checks, PV updates, or TT stores.
-         */
+        // Restore the parent position before stop checks, PV updates, or TT stores.
         board.unmake();
 
         if (stop_requested())
             return alpha;
 
         if (value >= beta) {
-            frame->update_pv(move, child->pv);
+            if constexpr (Node == NodeType::Pv)
+                frame->pv.update(move, child->pv);
             stats.beta_cutoff(ply, move_count);
-            if constexpr (UseTt) {
-                tt.store(tt_probe.writer,
-                         tt_key,
-                         move,
-                         value,
-                         QuiescenceTtDepth,
-                         TTBound::LowerBound,
-                         ply,
-                         static_eval);
-            }
+            tt.store(tt_probe, move, value, QuiescenceTtDepth, TTBound::LowerBound, static_eval);
             return value;
         }
 
@@ -709,40 +616,25 @@ Score Worker::quiescence(Score alpha, Score beta, SearchFrame* frame) {
             best_move = move;
             if (value > alpha) {
                 alpha = value;
-                frame->update_pv(move, child->pv);
+                if constexpr (Node == NodeType::Pv)
+                    frame->pv.update(move, child->pv);
             }
         }
     }
 
-    /*
-     * Final node result.
-     * Handle checkmate, otherwise store the best score and its bound.
-     */
+    // Detect checkmate; outside check, quiescence deliberately does not test for stalemate.
     if (in_check && move_count == 0) {
         best_value = -scores::mate + ply;
-        if constexpr (UseTt) {
-            tt.store(tt_probe.writer,
-                     tt_key,
-                     NULL_MOVE,
-                     best_value,
-                     QuiescenceTtDepth,
-                     TTBound::Exact,
-                     ply,
-                     static_eval);
-        }
+        tt.store(tt_probe, NULL_MOVE, best_value, QuiescenceTtDepth, TTBound::Exact, static_eval);
         return best_value;
     }
 
-    if constexpr (UseTt) {
-        tt.store(tt_probe.writer,
-                 tt_key,
-                 best_move,
-                 best_value,
-                 QuiescenceTtDepth,
-                 tt_bound_for_window(best_value, original_alpha, beta),
-                 ply,
-                 static_eval);
-    }
+    tt.store(tt_probe,
+             best_move,
+             best_value,
+             QuiescenceTtDepth,
+             tt_bound_for_window(best_value, original_alpha, beta),
+             static_eval);
 
     return best_value;
 }
@@ -750,7 +642,7 @@ Score Worker::quiescence(Score alpha, Score beta, SearchFrame* frame) {
 // Template definitions live in this translation unit; instantiate the node types we use.
 template Score Worker::alphabeta<Worker::NodeType::Pv>(Score, Score, int, SearchFrame*);
 template Score Worker::alphabeta<Worker::NodeType::NonPv>(Score, Score, int, SearchFrame*);
-template Score Worker::quiescence<Worker::NodeType::Pv, true>(Score, Score, SearchFrame*);
-template Score Worker::quiescence<Worker::NodeType::NonPv, true>(Score, Score, SearchFrame*);
+template Score Worker::quiescence<Worker::NodeType::Pv>(Score, Score, SearchFrame*);
+template Score Worker::quiescence<Worker::NodeType::NonPv>(Score, Score, SearchFrame*);
 
 } // namespace search

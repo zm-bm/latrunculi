@@ -8,6 +8,9 @@ public:
 
     static void reset(search::Worker& worker) { worker.reset_search_state(); }
 
+    // Execute synchronously; final publication belongs to the native thread loop.
+    static void search(search::Worker& worker) { worker.search(); }
+
     static Board& board(search::Worker& worker) { return worker.board; }
 
     static int& root_iteration_depth(search::Worker& worker) { return worker.root_iteration_depth; }
@@ -69,13 +72,11 @@ public:
 
     static const search::Limits& limits(const search::Worker& worker) { return worker.limits; }
 
-    static void publish_root_snapshot(search::Worker& worker) { worker.publish_root_snapshot(); }
-
     static search::RootLine& accepted_result(search::Worker& worker) {
         return worker.accepted_result;
     }
 
-    static std::vector<search::RootLine>& root_candidates(search::Worker& worker) {
+    static std::vector<search::RootCandidate>& root_candidates(search::Worker& worker) {
         return worker.root_candidates;
     }
 
@@ -84,33 +85,16 @@ public:
     }
 
     template <NodeType Node>
-    static Score alphabeta(
-        search::Worker& worker,
-        Score alpha,
-        Score beta,
-        int depth,
-        search::PV* pv = nullptr,
-        int ply = 0) {
+    static Score
+    alphabeta(search::Worker& worker, Score alpha, Score beta, int depth, int ply = 0) {
         auto* frame = &worker.frames[ply];
-        frame->state.pv_enabled = pv != nullptr;
-        const Score value = worker.alphabeta<Node>(alpha, beta, depth, frame);
-        if (pv)
-            *pv = frame->pv;
-        return value;
+        return worker.alphabeta<Node>(alpha, beta, depth, frame);
     }
 
     template <NodeType Node>
-    static Score quiescence(search::Worker& worker,
-                            Score alpha,
-                            Score beta,
-                            search::PV* pv = nullptr,
-                            int ply = 0) {
+    static Score quiescence(search::Worker& worker, Score alpha, Score beta, int ply = 0) {
         auto* frame = &worker.frames[ply];
-        frame->state.pv_enabled = pv != nullptr;
-        const Score value = worker.quiescence<Node>(alpha, beta, frame);
-        if (pv)
-            *pv = frame->pv;
-        return value;
+        return worker.quiescence<Node>(alpha, beta, frame);
     }
 
     static void build_root_candidates(search::Worker& worker) { worker.build_root_candidates(); }
@@ -125,7 +109,7 @@ public:
         return worker.search_root_depth(depth, previous_value);
     }
 
-    static bool search_root_window(
+    static std::optional<search::RootLine> search_root_window(
         search::Worker& worker,
         int search_depth,
         int nominal_depth,

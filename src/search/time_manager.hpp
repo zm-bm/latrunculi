@@ -7,7 +7,7 @@
 namespace search {
 
 // Per-search timing policy. The main worker owns feedback and enforcement;
-// callers suppress both limits while pondering.
+// callers supply normalized limits and suppress both limits while pondering.
 class TimeManager {
 public:
     TimeManager() = default;

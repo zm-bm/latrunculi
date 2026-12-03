@@ -3,11 +3,9 @@
 #include <iosfwd>
 #include <string>
 #include <string_view>
-#include <vector>
 
 #include "board/board.hpp"
 #include "search/thread_pool.hpp"
-#include "uci/command.hpp"
 #include "uci/options.hpp"
 #include "uci/writer.hpp"
 
@@ -23,38 +21,19 @@ public:
 
 private:
     bool execute(const std::string&) noexcept;
-    bool execute(const Command& command) noexcept;
-    bool dispatch(const Command& command);
+    // Command argument handling.
+    void debug(std::istream& stream);
+    void set_option(std::istream& stream);
+    void new_game();
+    void set_position(std::istream& stream);
+    void go(std::istream& stream);
 
-    // Command handlers
-    bool handle(const EmptyCommand&);
-    bool handle(const UciCommand&);
-    bool handle(const DebugCommand& command);
-    bool handle(const IsReadyCommand&);
-    bool handle(const SetOptionCommand& command);
-    bool handle(const NewGameCommand&);
-    bool handle(const PositionCommand& command);
-    bool handle(const GoCommand& command);
-    bool handle(const StopCommand&);
-    bool handle(const PonderHitCommand&);
-    bool handle(const RegisterCommand&);
-    bool handle(const QuitCommand&);
-    bool handle(const ExitCommand&);
-    bool handle(const ConsoleCommand& command);
-    bool handle(const UnknownCommand&);
-
-    // Console extension handlers
-    bool help();
-    bool display_board();
-    bool evaluate();
-    bool perft(const std::string& arguments);
-    bool move(const std::string& arguments);
-    bool moves();
-
-    // Board position helpers
-    Move find_legal_move(const Board& position, const std::string& token) const;
-    std::vector<Move> resolve_searchmoves(const std::vector<std::string>& tokens) const;
-    void make_board_move(Move move);
+    // Console extensions.
+    void display_board();
+    void evaluate();
+    void perft(std::istream& stream);
+    void move(std::istream& stream);
+    void moves();
     void unmake_board_move();
 
     // Option and search helpers

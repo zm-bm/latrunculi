@@ -6,86 +6,81 @@
 #include "search/tt.hpp"
 #include "gtest/gtest.h"
 
-class EngineOptionsTest : public EngineTest {
-protected:
-    int hash_option_mb() const { return options().hash.value; }
-    int thread_option_count() const { return options().threads.value; }
-    bool ponder_enabled() const { return options().ponder.value; }
-};
+using EngineOptionsTest = EngineTest;
 
-TEST_F(EngineOptionsTest, ThreadOptionCommitsOnlyAfterSuccessfulResize) {
-    EXPECT_TRUE(execute("setoption name tHrEaDs value 2"));
+TEST_F(EngineOptionsTest, IdentificationKeepsDefaultsAfterConfigurationChanges) {
+    ASSERT_TRUE(execute("uci"));
+    const std::string original = output.str();
+    ASSERT_TRUE(execute("setoption name Hash value 8"));
+    ASSERT_TRUE(execute("setoption name Threads value 2"));
+    ASSERT_TRUE(execute("setoption name Ponder value true"));
+    EXPECT_EQ(options().hash, 8);
+    EXPECT_EQ(options().threads, 2);
+    EXPECT_TRUE(options().ponder);
+    output.str("");
+    ASSERT_TRUE(execute("uci"));
+    EXPECT_EQ(output.str(), original);
+}
 
-    EXPECT_EQ(thread_option_count(), 2);
-    EXPECT_EQ(thread_pool().thread_count(), 2U);
-
-    thread_pool().shutdown();
-    EXPECT_TRUE(execute("setoption name Threads value 3"));
-
-    EXPECT_EQ(thread_option_count(), 2);
-    EXPECT_EQ(thread_pool().thread_count(), 2U);
-    EXPECT_NE(output.str().find("error: failed to resize thread pool"), std::string::npos)
-        << output.str();
+TEST_F(EngineOptionsTest, CommandWhitespaceIsNormalizedBeforeOptionValidation) {
+    ASSERT_TRUE(execute("  setoption  name Threads  value \t2  "));
+    EXPECT_EQ(options().threads, 2);
+    ASSERT_TRUE(execute("setoption name Threads value +3"));
+    EXPECT_EQ(options().threads, 2);
+    EXPECT_NE(output.str().find("error:"), std::string::npos);
 }
 
 TEST_F(EngineOptionsTest, PonderOptionValuesAreCaseInsensitive) {
     EXPECT_TRUE(execute("setoption name pOnDeR value ON"));
-    EXPECT_TRUE(ponder_enabled());
+    EXPECT_TRUE(options().ponder);
 
     EXPECT_TRUE(execute("setoption name PONDER value oFf"));
-    EXPECT_FALSE(ponder_enabled());
+    EXPECT_FALSE(options().ponder);
 }
 
 TEST_F(EngineOptionsTest, HashOptionResizesAndClearHashClearsTT) {
     ASSERT_TRUE(execute("setoption name Hash value 8"));
-    ASSERT_EQ(hash_option_mb(), 8);
+    ASSERT_EQ(options().hash, 8);
     ASSERT_EQ(search::tt.capacity_mb(), 8U);
 
-    search::tt
-        .store(board().tt_key(), Move(Square::E2, Square::E4), 42, 3, search::TTBound::Exact, 0);
-    ASSERT_TRUE(search::tt.probe(board().tt_key()).record.has_value());
+    search::tt.store(
+        search::tt.probe(board().tt_key(), 0),
+        Move(Square::E2, Square::E4),
+        42,
+        3,
+        search::TTBound::Exact);
+    ASSERT_TRUE(search::tt.probe(board().tt_key(), 0).record.has_value());
 
     EXPECT_TRUE(execute("setoption name Clear Hash"));
 
-    EXPECT_FALSE(search::tt.probe(board().tt_key()).record.has_value());
+    EXPECT_FALSE(search::tt.probe(board().tt_key(), 0).record.has_value());
 }
 
-struct SetOptionCase {
-    std::string command;
-    int threads = uci::Options::default_threads;
-    std::string output = "error";
-};
 
-class SetOptionTest
-    : public EngineOptionsTest,
-      public ::testing::WithParamInterface<SetOptionCase> {};
-
-TEST_P(SetOptionTest, ValidateSetOption) {
-    const auto& param = GetParam();
-
-    // Execute the setoption command
-    EXPECT_TRUE(execute(param.command));
-
-    // Check if the thread count is set correctly and output is as expected
-    EXPECT_EQ(thread_pool().thread_count(), param.threads);
-    EXPECT_NE(output.str().find(param.output), std::string::npos);
+TEST_F(EngineOptionsTest, MalformedOptionsPreserveConfiguredThreads) {
+    ASSERT_TRUE(execute("setoption name tHrEaDs value 2"));
+    ASSERT_EQ(options().threads, 2);
+    ASSERT_EQ(thread_pool().thread_count(), 2U);
+    for (const auto command : {
+             "setoption",
+             "setoption abc",
+             "setoption name",
+             "setoption name abc",
+             "setoption name Threads",
+             "setoption name Threads abc",
+             "setoption name Threads value",
+             "setoption name Threads value abc",
+             "setoption name Threads value 2 extra",
+             "setoption name Threads value -1",
+             "setoption name Threads value 0",
+             "setoption name Threads value 99999",
+             "setoption name Clear Hash value",
+         }) {
+        SCOPED_TRACE(command);
+        output.str("");
+        EXPECT_TRUE(execute(command));
+        EXPECT_EQ(options().threads, 2);
+        EXPECT_EQ(thread_pool().thread_count(), 2U);
+        EXPECT_NE(output.str().find("error:"), std::string::npos) << output.str();
+    }
 }
-
-INSTANTIATE_TEST_SUITE_P(
-    SetOptionTests,
-    SetOptionTest,
-    ::testing::Values(
-        SetOptionCase{.command = "setoption"},
-        SetOptionCase{.command = "setoption abc"},
-        SetOptionCase{.command = "setoption name"},
-        SetOptionCase{.command = "setoption name abc"},
-        SetOptionCase{.command = "setoption name Threads"},
-        SetOptionCase{.command = "setoption name Threads abc"},
-        SetOptionCase{.command = "setoption name Threads value"},
-        SetOptionCase{.command = "setoption name Threads value abc"},
-        SetOptionCase{.command = "setoption name Threads value 2 extra"},
-        SetOptionCase{.command = "setoption name Threads value -1"},
-        SetOptionCase{.command = "setoption name Threads value 0"},
-        SetOptionCase{.command = "setoption name Threads value 99999"},
-        SetOptionCase{.command = "setoption name Clear Hash value"},
-        SetOptionCase{.command = "setoption name Threads value 4", .threads = 4, .output = ""}));

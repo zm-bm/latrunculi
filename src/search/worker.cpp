@@ -1,7 +1,6 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
-#include <mutex>
 
 #include "board/board.hpp"
 #include "eval/evaluation.hpp"
@@ -11,16 +10,17 @@
 
 namespace search {
 
-Worker::Worker(int id, Reporter& reporter, ThreadPool& pool)
-    : reporter(reporter),
-      thread_pool(pool),
+Worker::Worker(int id, ThreadPool& pool)
+    : thread_pool(pool),
       worker_id(id) {
     for (int ply = 0; ply <= engine::max_search_ply; ++ply)
         frames[ply].ply = ply;
 }
 
 // Configuration.
-void Worker::configure_search(const Board& root_board, Limits limits, TimePoint search_start_time) {
+void Worker::configure_search(const Board& root_board,
+                              const Limits& limits,
+                              TimePoint search_start_time) {
     board = root_board;
 
     this->limits = limits;
@@ -28,28 +28,11 @@ void Worker::configure_search(const Board& root_board, Limits limits, TimePoint 
     time_manager = TimeManager{this->limits, board.side_to_move()};
 
     reset_nodes();
-    clear_root_snapshot();
     stop_requested_flag.store(false, std::memory_order_relaxed);
 }
 
-// Root snapshot publication.
-void Worker::clear_root_snapshot() {
-    std::lock_guard<std::mutex> lock(published_result_mutex);
-    published_result = {};
-}
-
-void Worker::publish_root_snapshot() {
-    std::lock_guard<std::mutex> lock(published_result_mutex);
-    published_result = accepted_result;
-}
-
-RootLine Worker::root_snapshot() const {
-    std::lock_guard<std::mutex> lock(published_result_mutex);
-    return published_result;
-}
-
 // Search lifecycle.
-Score Worker::search() {
+std::optional<Move> Worker::search() {
     reset_search_state();
 
     if (is_main_worker()) {
@@ -77,12 +60,11 @@ Score Worker::search() {
     if (!accepted_result.completed)
         accepted_result.pv.clear();
 
-    publish_root_snapshot();
-
-    if (is_main_worker())
-        prepare_final_result();
-
-    return accepted_result.value;
+    if (is_main_worker()) {
+        thread_pool.stop_helper_searches();
+        return prepare_final_result();
+    }
+    return std::nullopt;
 }
 
 void Worker::reset_search_state() {
@@ -95,7 +77,6 @@ void Worker::reset_search_state() {
         frames[0].state.static_eval = accepted_result.value;
     root_candidates.clear();
     last_reported_result.reset();
-    pending_best_move.reset();
 
     history.prepare_for_search();
 
@@ -108,9 +89,7 @@ void Worker::clear_search_heuristics() {
 }
 
 // Root result reporting.
-void Worker::prepare_final_result() {
-    thread_pool.stop_helper_searches();
-
+Move Worker::prepare_final_result() {
     RootLine selected = accepted_result;
 
     // Preserve a proven mate instead of replacing it with a deeper helper
@@ -126,28 +105,24 @@ void Worker::prepare_final_result() {
         selected.pv.clear();
     }
 
-    reporter.report_progress(selected, board, total_nodes(), runtime());
-    pending_best_move = selected.root_move;
+    thread_pool.reporter.report_progress(selected, total_nodes(), runtime());
+    return selected.root_move;
 }
 
-void Worker::publish_final_result() {
-    if (!pending_best_move)
-        return;
-
-    reporter.report_best_move(*pending_best_move);
-    pending_best_move.reset();
+void Worker::publish_final_result(Move best_move) {
+    thread_pool.reporter.report_best_move(best_move);
 
     if constexpr (stats_enabled) {
         auto stats = thread_pool.aggregate_instrumentation();
-        reporter.report_diagnostic(stats.str());
+        thread_pool.reporter.report_diagnostic(stats.str());
     }
 }
 
-void Worker::report_root_progress(const RootLine& line) {
-    if (last_reported_result && line == *last_reported_result)
+void Worker::report_root_progress(const RootLine& line, bool iteration_complete) {
+    if (!iteration_complete && last_reported_result && line == *last_reported_result)
         return;
 
-    reporter.report_progress(line, board, total_nodes(), runtime());
+    thread_pool.reporter.report_progress(line, total_nodes(), runtime());
     last_reported_result = line;
 }
 

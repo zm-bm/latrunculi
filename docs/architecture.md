@@ -2,6 +2,7 @@
 
 Latrunculi is a C++23 UCI chess engine with bitboard move generation,
 HalfKP NNUE evaluation, and multithreaded principal variation search (PVS).
+This guide maps the main modules and the state they own.
 
 ## Source layout
 
@@ -13,7 +14,7 @@ HalfKP NNUE evaluation, and multithreaded principal variation search (PVS).
 | [eval](../src/eval/) | HalfKP loading, accumulators, and scalar/AVX2 inference |
 | [search](../src/search/) | Search, move ordering, the transposition table, limits, and threads |
 | [uci](../src/uci/) | GUI commands, engine options, and search output |
-| [cli](../src/cli/) | Command-line entry point, benchmark, and feature export |
+| [cli](../src/cli/) | Command-line entry point and built-in benchmark |
 
 ## Positions and moves
 
@@ -23,9 +24,10 @@ to undo moves.
 - Pieces are stored in bitboards and an array indexed by square.
 - Sliding-piece attacks use PEXT or
   [magic bitboard](https://chessprogramming.org/Magic_Bitboards) tables in
-  [attacks_sliding.cpp](../src/core/attacks_sliding.cpp), selected at build time.
+  [attacks_sliding.cpp](../src/core/attacks_sliding.cpp), selected by compiler
+  target macros. BMI2 enables PEXT except on older AMD targets with slow PEXT.
 - Make/unmake uses a stack of saved states, updating the Zobrist key and
-  cached evaluation terms as pieces move.
+  NNUE accumulators as pieces move.
 - `Board` also handles castling, en passant, and draw detection.
 
 [Generator](../src/movegen/generator.hpp) produces pseudo-legal moves,
@@ -54,11 +56,13 @@ Low-material pruning guards use piece presence and count, independently of price
 [Worker](../src/search/worker.hpp) handles search setup, limits, and results.
 [Root search](../src/search/root_search.cpp) handles iterative deepening and
 aspiration retries. [Recursive search](../src/search/search.cpp) implements
-alpha-beta, quiescence, and singular searches. Singular-search eligibility,
-exclusion, recursion, restoration, and extension or multicut decisions are kept
-together in `alphabeta`, alongside pruning, null-move and late-move reductions,
-stop checks, and learning. Search-policy constants are grouped at the top of `search.cpp`.
-Per-ply state lives in the worker's private `SearchFrame` type, alongside its `NodeType` policy.
+alpha-beta and quiescence, including pruning, reductions, and singular searches.
+Each worker owns its per-ply search state and move-ordering history.
+
+Search requests are plain `Limits` data. The pool normalizes numeric limits once
+for each accepted request, then gives every worker an owned copy. UCI resolves
+move strings before submission; normalization leaves root-move restrictions unchanged.
+
 The search uses:
 
 - **Iterative deepening:** Each iteration starts with an
@@ -78,10 +82,8 @@ The search uses:
 - **Move ordering:** The staged [Moves](../src/movegen/moves.hpp) stream
   tries the transposition-table move and promising captures, then uses killers,
   countermoves, and history scores for quiet moves. Capture ordering uses static
-  exchange evaluation (SEE). Each worker owns a [History](../src/search/history.hpp),
-  which supplies shared `OrderingContext` snapshots. Per-node
-  [HistoryLearning](../src/search/history_learning.hpp) updates that history from
-  searched-move outcomes.
+  exchange evaluation (SEE). Each worker's [history](../src/search/history.hpp)
+  learns from searched-move outcomes to guide later ordering.
 - **Quiescence:** At the depth limit, search continues through SEE-filtered
   captures and promotions, or all legal evasions when in check.
 
@@ -89,7 +91,28 @@ The search uses:
 
 [ThreadPool](../src/search/thread_pool.hpp) runs a main worker and optional
 helpers as threads in the same process. The UCI [Engine](../src/uci/engine.hpp)
-keeps reading commands while they search, so it can respond to `stop`.
+keeps reading commands while they search, so it can respond to `stop`. A pool
+always has at least one thread, and destruction stops and joins all workers.
+Workers own search policy, timing, and result preparation. The main worker decides
+when to start and stop helpers through the pool and handles ponder/stop waits.
+The native thread runs the worker and publishes its result under its state lock
+before becoming idle.
+
+The engine dispatches and parses UCI commands directly. Position and option
+changes are prepared locally before committing them; `go` fills `Limits` and
+resolves move strings before submitting the request to the pool.
+
+Root candidates contain moves and ordering scores. Each worker keeps the best
+PV for the current window attempt separately from its last accepted result.
+The main worker waits for helpers through the pool before preparing the final
+result. Progress is delivered through the reporter; the UCI writer formats
+search-generated PVs without replaying them.
+
+UCI and the built-in benchmark use the pool to clear or resize the hash table
+and to clear histories together with the hash table. UCI rejects these operations
+during search; internal pool calls require idle workers. Native-thread and worker
+storage are internal to search; callers use the pool interface without including
+their definitions.
 
 ```mermaid
 flowchart TD
@@ -106,8 +129,8 @@ their search depths to reduce duplicated work. The main worker stops the
 helpers and chooses which result to report.
 
 Results go through the [Reporter](../src/search/reporter.hpp) interface.
-[Writer](../src/uci/writer.hpp) implements it for UCI output; benchmarks and
-tests use their own reporters.
+[Writer](../src/uci/writer.hpp) implements it for UCI output.
+Tests also use custom reporters.
 
 ## Tests and tools
 

@@ -1,10 +1,8 @@
 #pragma once
 
 #include <algorithm>
-#include <cassert>
 #include <cstdlib>
 #include <optional>
-#include <utility>
 #include <vector>
 
 #include "core/constants.hpp"
@@ -30,26 +28,20 @@ struct Limits {
     std::optional<int> mate;
     std::vector<Move> root_moves;
 
-    Limits() = default;
-
-    void set_depth(int d) { depth = std::clamp(d, 1, max_depth); }
-    void set_movetime(Milliseconds::rep mt) {
-        movetime = Milliseconds{std::max(mt, Milliseconds::rep{1})};
-    }
-    void set_nodes(NodeCount n) { nodes = n; }
-    void set_wtime(Milliseconds::rep wt) {
-        wtime = Milliseconds{std::max(wt, Milliseconds::rep{0})};
-    }
-    void set_btime(Milliseconds::rep bt) {
-        btime = Milliseconds{std::max(bt, Milliseconds::rep{0})};
-    }
-    void set_winc(Milliseconds::rep wi) { winc = Milliseconds{std::max(wi, Milliseconds::rep{0})}; }
-    void set_binc(Milliseconds::rep bi) { binc = Milliseconds{std::max(bi, Milliseconds::rep{0})}; }
-    void set_movestogo(int mtg) { movestogo = std::max(mtg, 1); }
-    void set_mate(int moves) { mate = std::max(moves, 1); }
-    void set_root_moves(std::vector<Move> moves) {
-        assert(!moves.empty());
-        root_moves = std::move(moves);
+    // Normalize accepted requests before configuring workers; absent limits stay unset.
+    void normalize() noexcept {
+        depth = std::clamp(depth, 1, max_depth);
+        const auto clamp_minimum = [](auto& value, auto minimum) {
+            if (value)
+                *value = std::max(*value, minimum);
+        };
+        clamp_minimum(movetime, Milliseconds{1});
+        clamp_minimum(wtime, Milliseconds{0});
+        clamp_minimum(btime, Milliseconds{0});
+        clamp_minimum(winc, Milliseconds{0});
+        clamp_minimum(binc, Milliseconds{0});
+        clamp_minimum(movestogo, 1);
+        clamp_minimum(mate, 1);
     }
 
     [[nodiscard]]

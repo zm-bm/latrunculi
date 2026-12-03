@@ -1,11 +1,15 @@
 #include "uci/engine.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <concepts>
 #include <format>
 #include <istream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
-#include <variant>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 #include "board/board.hpp"
@@ -15,16 +19,43 @@
 #include "eval/network.hpp"
 #include "movegen/moves.hpp"
 #include "movegen/perft.hpp"
-#include "search/limits.hpp"
-#include "search/tt.hpp"
-#include "uci/parser.hpp"
+#include "search/parameters.hpp"
 
 namespace uci {
+
+namespace {
+
+std::vector<std::string> tokenize(std::istream& stream) {
+    std::vector<std::string> tokens;
+    std::string token;
+
+    while (stream >> token)
+        tokens.push_back(token);
+
+    return tokens;
+}
+
+template <std::integral T>
+std::optional<T> parse_integer_token(std::string_view token) {
+    if (token.starts_with('+')) {
+        token.remove_prefix(1);
+        if (token.empty() || token.starts_with('+') || token.starts_with('-'))
+            return std::nullopt;
+    }
+
+    T value{};
+    const auto [ptr, ec] = std::from_chars(token.data(), token.data() + token.size(), value);
+    if (ec != std::errc{} || ptr != token.data() + token.size())
+        return std::nullopt;
+    return value;
+}
+
+} // namespace
 
 Engine::Engine(std::ostream& output, std::ostream& diagnostics, std::istream& input)
     : input(input),
       writer(output, diagnostics),
-      thread_pool(options.threads.value, writer) {}
+      thread_pool(options.threads, writer) {}
 
 void Engine::loop() {
     std::string line;
@@ -36,100 +67,132 @@ void Engine::loop() {
 
 bool Engine::execute(const std::string& line) noexcept {
     try {
-        return execute(parse_command(line));
+        std::istringstream stream{line};
+        for (std::string command; stream >> command;) {
+            if (command == "uci")
+                writer.identify();
+            else if (command == "debug")
+                debug(stream);
+            else if (command == "isready")
+                writer.ready();
+            else if (command == "setoption")
+                set_option(stream);
+            else if (command == "ucinewgame")
+                new_game();
+            else if (command == "position")
+                set_position(stream);
+            else if (command == "go")
+                go(stream);
+            else if (command == "stop")
+                thread_pool.request_stop();
+            else if (command == "ponderhit")
+                thread_pool.leave_pondering();
+            else if (command == "register")
+                return true;
+            else if (command == "quit" || command == "exit")
+                return false;
+            else if (command == "help") {
+                require_idle("run console command");
+                writer.help();
+            } else if (command == "board" || command == "d")
+                display_board();
+            else if (command == "eval")
+                evaluate();
+            else if (command == "move")
+                move(stream);
+            else if (command == "moves")
+                moves();
+            else if (command == "perft")
+                perft(stream);
+            else
+                continue;
+
+            // Ignore unknown prefixes, but never redispatch a recognized command's payload.
+            return true;
+        }
     } catch (const std::exception& e) {
         writer.info_string("error: " + std::string(e.what()));
-        return true;
     } catch (...) {
         writer.info_string("unknown error occurred");
-        return true;
     }
-}
-
-bool Engine::execute(const Command& command) noexcept {
-    try {
-        return dispatch(command);
-    } catch (const std::exception& e) {
-        writer.info_string("error: " + std::string(e.what()));
-        return true;
-    } catch (...) {
-        writer.info_string("unknown error occurred");
-        return true;
-    }
-}
-
-bool Engine::dispatch(const Command& command) {
-    return std::visit([this](const auto& parsed) { return handle(parsed); }, command);
-}
-
-bool Engine::handle(const EmptyCommand&) {
     return true;
 }
 
-bool Engine::handle(const UciCommand&) {
-    writer.identify(options);
-    return true;
-}
-
-bool Engine::handle(const DebugCommand& command) {
-    if (command.value == "on") {
+void Engine::debug(std::istream& stream) {
+    std::string value;
+    stream >> value;
+    if (value == "on") {
         debug_mode = true;
         writer.info_string("debug mode enabled");
-    } else if (command.value == "off") {
+    } else if (value == "off") {
         debug_mode = false;
         writer.info_string("debug mode disabled");
     } else {
-        throw std::runtime_error("invalid debug value: " + command.value);
+        throw std::runtime_error("invalid debug value: " + value);
     }
-    return true;
 }
 
-bool Engine::handle(const IsReadyCommand&) {
-    writer.ready();
-    return true;
-}
-
-bool Engine::handle(const SetOptionCommand& command) {
+void Engine::set_option(std::istream& stream) {
     require_idle("set option");
+    std::string token;
+    while (stream >> token && token != "name") {
+    }
 
-    if (command.name.empty())
+    std::string name;
+    while (stream >> token && token != "value") {
+        if (!name.empty())
+            name += ' ';
+        name += token;
+    }
+    if (name.empty())
         throw std::runtime_error("missing option name");
 
+    std::optional<std::string> value_text;
+    if (token == "value") {
+        value_text.emplace();
+        while (stream >> token) {
+            if (!value_text->empty())
+                *value_text += ' ';
+            *value_text += token;
+        }
+    }
+    const std::optional<std::string_view> value = value_text;
+
     auto candidate = options;
-    const OptionId option = candidate.set(command.name, command.value, command.has_value);
+    const OptionId option = candidate.set(name, value);
     apply_option_effect(option, candidate);
     options = candidate;
-    return true;
 }
 
-bool Engine::handle(const NewGameCommand&) {
+void Engine::new_game() {
     require_idle("start new game");
 
     // Do not carry search heuristics or TT entries across unrelated games.
-    thread_pool.clear_search_heuristics();
-    search::tt.clear();
-    return true;
+    thread_pool.clear_search_state();
 }
 
-bool Engine::handle(const PositionCommand& command) {
-    using Source = PositionCommand::Source;
-
+void Engine::set_position(std::istream& stream) {
     require_idle("set position");
-
-    Board candidate;
-
-    switch (command.source) {
-        case Source::Startpos: candidate.load_fen(Board::start_fen); break;
-        case Source::Fen:
-            if (command.fen.empty())
-                throw std::runtime_error("invalid position command");
-            candidate.load_fen(command.fen);
-            break;
-        case Source::Invalid: throw std::runtime_error("invalid position command");
+    std::string token;
+    while (stream >> token && token != "startpos" && token != "fen") {
     }
 
-    for (const auto& token : command.moves) {
-        auto move = find_legal_move(candidate, token);
+    std::string fen;
+    if (token == "startpos") {
+        fen = Board::start_fen;
+        while (stream >> token && token != "moves") {
+        }
+    } else if (token == "fen") {
+        while (stream >> token && token != "moves") {
+            if (!fen.empty())
+                fen += ' ';
+            fen += token;
+        }
+    }
+
+    Board candidate(fen);
+    while (stream >> token) {
+        auto move = parse_uci_move(candidate, token);
         if (move.is_null())
             throw std::runtime_error("invalid move in position command: " + token);
         candidate.make(move);
@@ -138,100 +201,90 @@ bool Engine::handle(const PositionCommand& command) {
     board = candidate;
     if (debug_mode)
         writer.info_string("debug position " + board.to_fen());
-    return true;
 }
 
-bool Engine::handle(const GoCommand& command) {
+void Engine::go(std::istream& stream) {
     if (thread_pool.is_searching()) {
         writer.info_string("search already in progress");
-        return true;
+        return;
     }
 
-    const auto& go_parameters = command.parameters;
+    const auto tokens = tokenize(stream);
     search::Limits limits;
 
-    limits.infinite = go_parameters.infinite;
-    limits.ponder = go_parameters.ponder;
+    auto read_value = [&]<typename T>(size_t& index, std::optional<T>& target) {
+        if (index + 1 >= tokens.size())
+            return;
 
-    if (go_parameters.depth)
-        limits.set_depth(*go_parameters.depth);
-    if (go_parameters.movetime)
-        limits.set_movetime(*go_parameters.movetime);
-    if (go_parameters.nodes)
-        limits.set_nodes(*go_parameters.nodes);
-    if (go_parameters.wtime)
-        limits.set_wtime(*go_parameters.wtime);
-    if (go_parameters.btime)
-        limits.set_btime(*go_parameters.btime);
-    if (go_parameters.winc)
-        limits.set_winc(*go_parameters.winc);
-    if (go_parameters.binc)
-        limits.set_binc(*go_parameters.binc);
-    if (go_parameters.movestogo)
-        limits.set_movestogo(*go_parameters.movestogo);
-    if (go_parameters.mate)
-        limits.set_mate(*go_parameters.mate);
-    if (go_parameters.searchmoves)
-        limits.set_root_moves(resolve_searchmoves(*go_parameters.searchmoves));
+        auto value = parse_integer_token<T>(tokens[index + 1]);
+        if (!value)
+            return;
 
-    if (!thread_pool.start_search(board, limits))
-        writer.info_string("search already in progress");
-    return true;
-}
+        target = *value;
+        ++index;
+    };
 
-bool Engine::handle(const StopCommand&) {
-    thread_pool.request_stop();
-    return true;
-}
+    auto read_time = [&](size_t& index, std::optional<Milliseconds>& target) {
+        std::optional<Milliseconds::rep> value;
+        read_value(index, value);
+        if (value)
+            target = Milliseconds{*value};
+    };
 
-bool Engine::handle(const PonderHitCommand&) {
-    thread_pool.leave_pondering();
-    return true;
-}
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const std::string& token = tokens[i];
 
-bool Engine::handle(const RegisterCommand&) {
-    return true;
-}
-
-bool Engine::handle(const QuitCommand&) {
-    thread_pool.shutdown();
-    return false;
-}
-
-bool Engine::handle(const ExitCommand&) {
-    return handle(QuitCommand{});
-}
-
-bool Engine::handle(const ConsoleCommand& command) {
-    require_idle("run console command");
-
-    switch (command.name) {
-        case ConsoleCommand::Name::Help:  return help();
-        case ConsoleCommand::Name::Board: return display_board();
-        case ConsoleCommand::Name::Eval:  return evaluate();
-        case ConsoleCommand::Name::Move:  return move(command.arguments);
-        case ConsoleCommand::Name::Moves: return moves();
-        case ConsoleCommand::Name::Perft: return perft(command.arguments);
+        if (token == "depth") {
+            std::optional<int> value;
+            read_value(i, value);
+            if (value)
+                limits.depth = *value;
+        } else if (token == "movetime")
+            read_time(i, limits.movetime);
+        else if (token == "nodes")
+            read_value(i, limits.nodes);
+        else if (token == "wtime")
+            read_time(i, limits.wtime);
+        else if (token == "btime")
+            read_time(i, limits.btime);
+        else if (token == "winc")
+            read_time(i, limits.winc);
+        else if (token == "binc")
+            read_time(i, limits.binc);
+        else if (token == "movestogo")
+            read_value(i, limits.movestogo);
+        else if (token == "searchmoves") {
+            // By convention, searchmoves is terminal and owns the rest of the line.
+            if (i + 1 == tokens.size())
+                throw std::runtime_error("missing searchmoves");
+            for (++i; i < tokens.size(); ++i) {
+                const Move move = parse_uci_move(board, tokens[i]);
+                if (move.is_null())
+                    throw std::runtime_error("invalid searchmove: " + tokens[i]);
+                if (std::find(limits.root_moves.begin(), limits.root_moves.end(), move)
+                    == limits.root_moves.end())
+                    limits.root_moves.push_back(move);
+            }
+            break;
+        } else if (token == "ponder") {
+            limits.ponder = true;
+        } else if (token == "infinite") {
+            limits.infinite = true;
+        } else if (token == "mate") {
+            read_value(i, limits.mate);
+        }
     }
 
-    return true;
+    thread_pool.start_search(board, std::move(limits));
 }
 
-bool Engine::handle(const UnknownCommand&) {
-    return true;
-}
-
-bool Engine::help() {
-    writer.help();
-    return true;
-}
-
-bool Engine::display_board() {
+void Engine::display_board() {
+    require_idle("run console command");
     writer.diagnostic_line(std::format("{}", board));
-    return true;
 }
 
-bool Engine::evaluate() {
+void Engine::evaluate() {
+    require_idle("run console command");
     const auto raw = eval::raw(board.neural_state(), board.side_to_move());
     writer.diagnostic_line(std::format(
         "HalfKP {} backend {} raw {} static score {}",
@@ -239,68 +292,39 @@ bool Engine::evaluate() {
         eval::backend_name(),
         raw,
         eval::adapt(raw)));
-    return true;
 }
 
-bool Engine::perft(const std::string& arguments) {
-    std::istringstream stream(arguments);
+void Engine::perft(std::istream& stream) {
+    require_idle("run console command");
     int depth;
 
     if (stream >> depth) {
         writer.diagnostic_text(movegen::format_perft_result(movegen::perft_root(board, depth)));
     }
-
-    return true;
 }
 
-bool Engine::move(const std::string& arguments) {
-    std::istringstream stream(arguments);
+void Engine::move(std::istream& stream) {
+    require_idle("run console command");
     std::string token;
     stream >> token;
 
     if (token == "undo") {
         unmake_board_move();
     } else {
-        auto move = find_legal_move(board, token);
+        auto move = parse_uci_move(board, token);
         if (move.is_null()) {
             writer.info_string("invalid move: " + token);
         } else {
-            make_board_move(move);
+            board.make(move);
         }
     }
-    return true;
 }
 
-bool Engine::moves() {
+void Engine::moves() {
+    require_idle("run console command");
     movegen::UnscoredMoves moves(board);
     for (Move move = moves.next(); !move.is_null(); move = moves.next())
         writer.diagnostic_line(move.str());
-    return true;
-}
-
-Move Engine::find_legal_move(const Board& position, const std::string& token) const {
-    return movegen::UnscoredMoves(position).next_matching([&](Move move) {
-        return move.str() == token;
-    });
-}
-
-std::vector<Move> Engine::resolve_searchmoves(const std::vector<std::string>& tokens) const {
-    if (tokens.empty())
-        throw std::runtime_error("missing searchmoves");
-
-    std::vector<Move> root_moves;
-    for (const auto& token : tokens) {
-        const Move move = find_legal_move(board, token);
-        if (move.is_null())
-            throw std::runtime_error("invalid searchmove: " + token);
-        if (std::find(root_moves.begin(), root_moves.end(), move) == root_moves.end())
-            root_moves.push_back(move);
-    }
-    return root_moves;
-}
-
-void Engine::make_board_move(Move move) {
-    board.make(move);
 }
 
 void Engine::unmake_board_move() {
@@ -312,13 +336,10 @@ void Engine::unmake_board_move() {
 
 void Engine::apply_option_effect(OptionId option, const Options& candidate) {
     switch (option) {
-        case OptionId::Hash: search::tt.resize(candidate.hash.value); break;
-        case OptionId::Threads:
-            if (!thread_pool.resize(candidate.threads.value))
-                throw std::runtime_error("failed to resize thread pool");
-            break;
+        case OptionId::Hash:      thread_pool.resize_hash(candidate.hash); break;
+        case OptionId::Threads:   thread_pool.resize(candidate.threads); break;
         case OptionId::Ponder:    break;
-        case OptionId::ClearHash: search::tt.clear(); break;
+        case OptionId::ClearHash: thread_pool.clear_hash(); break;
     }
 }
 
