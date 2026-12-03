@@ -100,7 +100,6 @@ private:
     bool search_root_window(int search_depth, int nominal_depth, Score alpha, Score beta);
 
     // Recursive search. (search.cpp)
-    bool settle(Board& position);
     template <NodeType Node = NodeType::NonPv>
     Score alphabeta(Score alpha, Score beta, int depth, SearchFrame* frame);
     template <NodeType Node = NodeType::NonPv, bool UseTt = true>

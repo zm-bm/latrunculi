@@ -12,7 +12,7 @@ see the [results and test conditions](docs/releases/1.2.0.md#ccrl-blitz-estimate
 - Iterative-deepening PVS with aspiration windows and quiescence search
 - Lazy SMP parallel search with a shared transposition table
 - Staged move ordering, late move reductions, and null-move and futility pruning
-- Handcrafted tapered evaluation with tunable weights
+- HalfKP NNUE evaluation with shared immutable weights
 
 See [Architecture](docs/architecture.md) for how these fit together.
 
@@ -30,8 +30,8 @@ cmake --preset release
 cmake --build --preset release
 ```
 
-On x86-64, POPCNT is enabled by default. For older processors, add
-`-DLATRUNCULI_USE_POPCNT=OFF` to the configure command.
+Presets target the local CPU. The NNUE network is bundled and embedded;
+no separate download is needed.
 
 ## Run
 
@@ -68,16 +68,15 @@ From the shell, `./build/release/latrunculi bench` runs the built-in benchmark.
 Configure, build, and run the complete test suite:
 
 ```bash
-cmake --preset debug
-cmake --build --preset debug
-ctest --preset debug
+cmake --preset release-dev
+cmake --build --preset release-dev
+ctest --preset release-dev
 ```
 
 ## Documentation
 
 - [Architecture](docs/architecture.md)
-- [Development manual](docs/engine-development.md)
-- [Evaluation tuning](docs/scripts.md#tune)
+- [NNUE network](networks/README.md)
 - [Roadmap](docs/roadmap.md)
 - [1.2.0 release notes](docs/releases/1.2.0.md)
 - [UCI protocol reference](docs/uci-protocol-specification.txt)

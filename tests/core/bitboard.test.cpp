@@ -102,63 +102,6 @@ TEST(bbTest, Scan) {
     Bitboard bitboard = bb::set(A1, B2, C3);
     bb::scan<WHITE>(bitboard, [&squares](Square sq) { squares.push_back(sq); });
 
-    EXPECT_EQ(squares.size(), 3);
-    EXPECT_EQ(squares[0], C3);
-    EXPECT_EQ(squares[1], B2);
-    EXPECT_EQ(squares[2], A1);
+    EXPECT_EQ(squares, (std::vector{C3, B2, A1}));
     EXPECT_EQ(bitboard, bb::set(A1, B2, C3));
-}
-
-TEST(bbTest, FillAndShifts) {
-    EXPECT_EQ(bb::fill_north(bb::set(A1)), bb::file(FILE1));
-    EXPECT_EQ(bb::fill_north(bb::set(H1)), bb::file(FILE8));
-    EXPECT_EQ(bb::fill_north(bb::set(A7)), bb::set(A7, A8));
-    EXPECT_EQ(bb::fill_north(bb::set(H7)), bb::set(H7, H8));
-
-    EXPECT_EQ(bb::fill_south(bb::set(A8)), bb::file(FILE1));
-    EXPECT_EQ(bb::fill_south(bb::set(H8)), bb::file(FILE8));
-    EXPECT_EQ(bb::fill_south(bb::set(A2)), bb::set(A2, A1));
-    EXPECT_EQ(bb::fill_south(bb::set(H2)), bb::set(H2, H1));
-
-    EXPECT_EQ(bb::fill(bb::set(A1)), bb::file(FILE1));
-    EXPECT_EQ(bb::fill(bb::set(D4)), bb::file(FILE4));
-    EXPECT_EQ(bb::fill(bb::set(H8)), bb::file(FILE8));
-
-    EXPECT_EQ(bb::shift_south(bb::set(A1)), 0);
-    EXPECT_EQ(bb::shift_south(bb::set(D4)), bb::set(D3));
-    EXPECT_EQ(bb::shift_south(bb::set(H8)), bb::set(H7));
-
-    EXPECT_EQ(bb::shift_north(bb::set(A1)), bb::set(A2));
-    EXPECT_EQ(bb::shift_north(bb::set(D4)), bb::set(D5));
-    EXPECT_EQ(bb::shift_north(bb::set(H8)), 0);
-
-    EXPECT_EQ(bb::shift_east(bb::set(A1)), bb::set(B1));
-    EXPECT_EQ(bb::shift_east(bb::set(D4)), bb::set(E4));
-    EXPECT_EQ(bb::shift_east(bb::set(H8)), 0);
-
-    EXPECT_EQ(bb::shift_west(bb::set(A1)), 0);
-    EXPECT_EQ(bb::shift_west(bb::set(D4)), bb::set(C4));
-    EXPECT_EQ(bb::shift_west(bb::set(H8)), bb::set(G8));
-}
-
-TEST(bbTest, Spans) {
-    EXPECT_EQ(bb::span_north(bb::set(A1)), bb::set(A2, A3, A4, A5, A6, A7, A8));
-    EXPECT_EQ(bb::span_north(bb::set(D4)), bb::set(D5, D6, D7, D8));
-    EXPECT_EQ(bb::span_north(bb::set(H8)), 0);
-
-    EXPECT_EQ(bb::span_south(bb::set(A1)), 0);
-    EXPECT_EQ(bb::span_south(bb::set(D4)), bb::set(D1, D2, D3));
-    EXPECT_EQ(bb::span_south(bb::set(H8)), bb::set(H1, H2, H3, H4, H5, H6, H7));
-
-    EXPECT_EQ(bb::span_front<WHITE>(bb::set(A4)), bb::set(A5, A6, A7, A8));
-    EXPECT_EQ(bb::span_front<BLACK>(bb::set(A4)), bb::set(A3, A2, A1));
-
-    EXPECT_EQ(bb::span_back<WHITE>(bb::set(A4)), bb::set(A3, A2, A1));
-    EXPECT_EQ(bb::span_back<BLACK>(bb::set(A4)), bb::set(A5, A6, A7, A8));
-
-    EXPECT_EQ(bb::attack_span<WHITE>(bb::set(D5)), bb::set(C6, E6, C7, E7, C8, E8));
-    EXPECT_EQ(bb::attack_span<BLACK>(bb::set(D4)), bb::set(C3, E3, C2, E2, C1, E1));
-
-    EXPECT_EQ(bb::full_span<WHITE>(bb::set(D6)), bb::set(C7, D7, E7, C8, D8, E8));
-    EXPECT_EQ(bb::full_span<BLACK>(bb::set(D3)), bb::set(C2, D2, E2, C1, D1, E1));
 }

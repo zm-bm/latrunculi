@@ -5,7 +5,7 @@
 #include <cstdlib>
 
 #include "board/board.hpp"
-#include "board/see_values.hpp"
+#include "board/material_values.hpp"
 
 namespace board_test {
 
@@ -16,6 +16,7 @@ namespace see_oracle {
 struct Position {
     std::array<Piece, N_SQUARES> squares{};
     Bitboard occupancy{};
+    material::Values prices = material::piece_values;
 
     bool attacks(Square from, Square to) const {
         const Piece piece = squares[from];
@@ -70,7 +71,7 @@ struct Position {
                 if (type == KING && next.attacked(to, ~side))
                     continue;
                 // Non-king pins are ignored; later pawn recaptures keep the pawn price.
-                return std::max(0, see::piece_value(type_of(squares[to])) - next.reply(to, ~side));
+                return std::max(0, prices[type_of(squares[to])] - next.reply(to, ~side));
             }
         }
         return 0;
@@ -80,13 +81,16 @@ struct Position {
 } // namespace see_oracle
 
 // Numerical exchange value under the engine's fixed prices.
-inline int exchange_oracle(const Board& board, Move move) {
+inline int exchange_oracle(const Board& board,
+                           Move move,
+                           const material::Values& prices = material::piece_values) {
     see_oracle::Position position;
+    position.prices = prices;
     position.occupancy = board.occupancy();
     for (Square square = A1; square < N_SQUARES; ++square)
         position.squares[square] = board.piece_on(square);
 
-    int gain = see::piece_value(board.captured_piece_type(move));
+    int gain = prices[board.captured_piece_type(move)];
     if (move.type() == MOVE_EP) {
         const Square victim =
             move_geometry::enpassant_captured_square(move.to(), board.side_to_move());
@@ -95,7 +99,7 @@ inline int exchange_oracle(const Board& board, Move move) {
     }
     position = position.capture(move.from(), move.to());
     if (move.type() == MOVE_PROM) {
-        gain += see::piece_value(move.prom_piece()) - see::piece_value(PAWN);
+        gain += prices[move.prom_piece()] - prices[PAWN];
         position.squares[move.to()] = make_piece(board.side_to_move(), move.prom_piece());
     }
     return gain - position.reply(move.to(), ~board.side_to_move());

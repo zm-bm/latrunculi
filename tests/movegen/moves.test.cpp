@@ -83,7 +83,7 @@ void expect_capture_before_quiets(
 
 } // namespace
 
-TEST_F(MoveStreamTest, UnscoredTraversalPreservesGenerationOrder) {
+TEST(UnscoredMovesTest, PreservesGenerationOrderAndFiltersMatches) {
     for (std::string_view fen :
          {board_test::fen::start, board_test::fen::check_evasion, board_test::fen::stalemate}) {
         SCOPED_TRACE(fen);
@@ -254,7 +254,7 @@ TEST_F(MoveStreamTest, ValidatesAndPrioritizesHints) {
     Board position{"2b1k3/P2p4/8/8/8/8/6P1/3Q2K1 b - - 0 1"};
     position.make(Move(E8, F8));
     const Move capture{D1, D7}, promotion{A7, A8, MOVE_PROM, QUEEN};
-    ASSERT_FALSE(position.see(capture, 0));
+    ASSERT_FALSE(position.see_ge(capture, 0, material::piece_values));
     history.update_capture(position, capture, -History::CaptureMaxScore);
     for (Move hint : {capture, promotion}) {
         SCOPED_TRACE(hint.str());
@@ -298,8 +298,9 @@ TEST_F(MoveStreamTest, SkipNoncheckingQuietsKeepsQuietChecksAndDeferredCaptures)
     EXPECT_NE(std::find(moves.begin(), moves.end(), checking), moves.end());
     EXPECT_NE(std::find(moves.begin(), moves.end(), deferred_capture), moves.end());
     for (const Move move : moves) {
-        if (move.type() != MOVE_PROM && !position.is_capture(move))
+        if (move.type() != MOVE_PROM && !position.is_capture(move)) {
             EXPECT_TRUE(position.gives_check(move)) << move.str();
+        }
     }
 }
 

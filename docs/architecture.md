@@ -1,7 +1,7 @@
 # Architecture
 
 Latrunculi is a C++23 UCI chess engine with bitboard move generation,
-handcrafted evaluation, and multithreaded principal variation search (PVS).
+HalfKP NNUE evaluation, and multithreaded principal variation search (PVS).
 
 ## Source layout
 
@@ -10,7 +10,7 @@ handcrafted evaluation, and multithreaded principal variation search (PVS).
 | [core](../src/core/) | Chess types, bitboards, and attack tables |
 | [board](../src/board/) | Position state, make/unmake, rules, FEN, and notation |
 | [movegen](../src/movegen/) | Pseudo-legal move generation and perft |
-| [eval](../src/eval/) | Static evaluation, weights, and tuning features |
+| [eval](../src/eval/) | HalfKP loading, accumulators, and scalar/AVX2 inference |
 | [search](../src/search/) | Search, move ordering, the transposition table, limits, and threads |
 | [uci](../src/uci/) | GUI commands, engine options, and search output |
 | [cli](../src/cli/) | Command-line entry point, benchmark, and feature export |
@@ -34,16 +34,20 @@ generation and make/unmake code.
 
 ## Evaluation
 
-The handcrafted [Evaluator](../src/eval/evaluation.cpp) uses tunable weights:
+The [evaluation module](../src/eval/evaluation.cpp) updates accumulators, runs
+inference, and adapts its output to a side-to-move score for search. The
+[network loader](../src/eval/network.cpp) decodes immutable weights shared by
+all workers. Each board-history entry owns both perspectives' accumulators;
+make/unmake updates or restores them with the position.
 
-- `Board` keeps material and piece-square scores up to date during make/unmake.
-- The evaluator adds scores for pawn structure, piece activity, mobility,
-  threats, and king safety.
-- [Tapered evaluation](https://chessprogramming.org/Tapered_Eval) blends
-  middlegame and endgame scores based on the remaining non-pawn material.
-- It also applies endgame scaling and a tempo bonus.
+Scalar and AVX2 kernels implement the same integer calculation, selected at
+compile time. See the [network reference](../networks/README.md) for the
+integration contract and score conversions.
 
-The same evaluator exports linear features for fitting weights from recorded games.
+SEE, capture ordering, and quiescence capture estimates share pawn=100 search
+prices in [material_values.hpp](../src/board/material_values.hpp). These are
+heuristics, not a positional evaluator or a rescaling of NNUE scores.
+Low-material pruning guards use piece presence and count, independently of prices.
 
 ## Search
 
@@ -108,6 +112,4 @@ tests use their own reporters.
 ## Tests and tools
 
 The [test suite](../tests/) includes unit tests organized by module and
-randomized stress tests. The [scripts guide](scripts.md)
-covers search benchmarks and UCI inspection. Build and test commands are in the
-[development manual](engine-development.md#build-and-test).
+randomized stress tests. Build and test commands are in the [README](../README.md#development).

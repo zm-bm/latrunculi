@@ -33,7 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#if LATRUNCULI_USE_PEXT
+#if defined(__x86_64__) && defined(__BMI2__)
 #include <immintrin.h>
 #endif
 
@@ -60,11 +60,13 @@ extern const SquareTable<int> rook_shifts;
 extern const SquareTable<int> bishop_shifts;
 
 // Initialization and queries must agree on the table's index order.
+// Older AMD targets use magic indexing because their PEXT is microcoded.
 template <PieceType P>
 inline std::size_t occupancy_index(Square sq, Bitboard occupied) noexcept {
     static_assert(P == BISHOP || P == ROOK);
     const auto& masks = P == BISHOP ? bishop_masks : rook_masks;
-#if LATRUNCULI_USE_PEXT
+#if defined(__x86_64__) && defined(__BMI2__) \
+    && !defined(__bdver4__) && !defined(__znver1__) && !defined(__znver2__)
     return _pext_u64(occupied, masks[sq]);
 #else
     const auto& multipliers = P == BISHOP ? bishop_magic : rook_magic;

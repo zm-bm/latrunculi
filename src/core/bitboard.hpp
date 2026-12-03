@@ -7,9 +7,8 @@
 
 namespace bb {
 
-// Edge and base-rank masks used to build file/rank masks and guard shifts.
+// Base masks used to build file/rank masks.
 inline constexpr Bitboard file1_mask = 0x0101010101010101ULL;
-inline constexpr Bitboard file8_mask = 0x8080808080808080ULL;
 inline constexpr Bitboard rank1_mask = 0xFFULL;
 
 // Single-square mask.
@@ -89,13 +88,13 @@ constexpr Bitboard lsb_mask(const Bitboard bitboard) {
 // Requires nonzero input; returns the lowest occupied square.
 constexpr Square lsb(const Bitboard bitboard) {
     assert(bitboard);
-    return Square(__builtin_ctzll(bitboard));
+    return Square(std::countr_zero(bitboard));
 }
 
 // Requires nonzero input; returns the highest occupied square.
 constexpr Square msb(const Bitboard bitboard) {
     assert(bitboard);
-    return Square(63 - __builtin_clzll(bitboard));
+    return Square(63 - std::countl_zero(bitboard));
 }
 
 // Frontmost occupied square from color C's perspective.
@@ -129,83 +128,6 @@ template <Color C, typename Func>
 inline void scan(Bitboard bitboard, Func action) {
     while (bitboard)
         action(bb::pop<C>(bitboard));
-}
-
-// Fills every square north of each set bit, including the source bits.
-constexpr Bitboard fill_north(Bitboard bitboard) {
-    bitboard |= (bitboard << 8);
-    bitboard |= (bitboard << 16);
-    bitboard |= (bitboard << 32);
-    return bitboard;
-}
-
-// Fills every square south of each set bit, including the source bits.
-constexpr Bitboard fill_south(Bitboard bitboard) {
-    bitboard |= (bitboard >> 8);
-    bitboard |= (bitboard >> 16);
-    bitboard |= (bitboard >> 32);
-    return bitboard;
-}
-
-// Fills full files containing any set bit.
-constexpr Bitboard fill(Bitboard bitboard) {
-    return fill_north(bitboard) | fill_south(bitboard);
-}
-
-// One-rank south shift.
-constexpr Bitboard shift_south(Bitboard bitboard) {
-    return bitboard >> 8;
-}
-
-// One-rank north shift.
-constexpr Bitboard shift_north(Bitboard bitboard) {
-    return bitboard << 8;
-}
-
-// One-file east shift, dropping wraparound from file 8.
-constexpr Bitboard shift_east(Bitboard bitboard) {
-    return (bitboard << 1) & ~file1_mask;
-}
-
-// One-file west shift, dropping wraparound from file 1.
-constexpr Bitboard shift_west(Bitboard bitboard) {
-    return (bitboard >> 1) & ~file8_mask;
-}
-
-// Squares strictly north of each set bit.
-constexpr Bitboard span_north(Bitboard bitboard) {
-    return shift_north(fill_north(bitboard));
-}
-
-// Squares strictly south of each set bit.
-constexpr Bitboard span_south(Bitboard bitboard) {
-    return shift_south(fill_south(bitboard));
-}
-
-// Squares in front of each set bit from color C's perspective.
-template <Color C>
-constexpr Bitboard span_front(Bitboard bitboard) {
-    return (C == WHITE) ? span_north(bitboard) : span_south(bitboard);
-}
-
-// Squares behind each set bit from color C's perspective.
-template <Color C>
-constexpr Bitboard span_back(Bitboard bitboard) {
-    return (C == WHITE) ? span_south(bitboard) : span_north(bitboard);
-}
-
-// Pawn attack files in front of the supplied squares.
-template <Color C>
-constexpr Bitboard attack_span(Bitboard bitboard) {
-    Bitboard frontspan = span_front<C>(bitboard);
-    return shift_west(frontspan) | shift_east(frontspan);
-}
-
-// Front span plus adjacent pawn attack files.
-template <Color C>
-constexpr Bitboard full_span(Bitboard bitboard) {
-    Bitboard frontspan = span_front<C>(bitboard);
-    return shift_west(frontspan) | shift_east(frontspan) | frontspan;
 }
 
 } // namespace bb

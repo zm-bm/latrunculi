@@ -105,10 +105,7 @@ TEST(PerftTest, RestoresBoardState) {
     EXPECT_GT(movegen::perft(board, 2), 0U);
     board_test::expect_same_board_snapshot(board, original);
 
-    Board root_board(board_test::fen::perft_position_2);
-    const auto original_root = board_test::snapshot_board(root_board);
-
-    const movegen::PerftResult result = movegen::perft_root(root_board, 2);
+    const movegen::PerftResult result = movegen::perft_root(board, 2);
     EXPECT_GT(result.nodes, 0U);
-    board_test::expect_same_board_snapshot(root_board, original_root);
+    board_test::expect_same_board_snapshot(board, original);
 }

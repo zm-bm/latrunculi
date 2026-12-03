@@ -19,7 +19,8 @@ void expect_threshold_see(const Board& board, Move move) {
           exact - 1,
           exact,
           exact + 1}) {
-        EXPECT_EQ(board.see(move, threshold), exact >= threshold) << threshold;
+        EXPECT_EQ(board.see_ge(move, threshold, material::piece_values), exact >= threshold)
+            << threshold;
     }
 }
 
@@ -56,6 +57,40 @@ TEST(BoardSeeTest, ThresholdMatchesRecursiveOracleForSpecialPositions) {
                 continue;
             SCOPED_TRACE(move.str());
             expect_threshold_see(board, move);
+        }
+    }
+}
+
+TEST(BoardSeeTest, ExplicitPricesChangeExchangeThresholdWithoutChangingDefaults) {
+    Board board("4k3/8/8/3n4/4P3/8/8/4K3 w - - 0 1");
+    const Move move(E4, D5);
+    ASSERT_TRUE(board.is_legal_move(move));
+    auto values = material::piece_values;
+    values[KNIGHT] = 375;
+    const int threshold = material::piece_values[KNIGHT] + 1;
+    EXPECT_FALSE(board.see_ge(move, threshold, material::piece_values));
+    EXPECT_TRUE(board.see_ge(move, threshold, values));
+    EXPECT_FALSE(board.see_ge(move, threshold, material::piece_values));
+}
+
+TEST(BoardSeeTest, TunedPricesMatchIndependentOracleForCapturesAndPromotions) {
+    for (const char* fen :
+         {Board::start_fen,
+          "r3k2r/8/3q4/2pPp3/3R4/8/P6p/4K3 w kq e6 0 1",
+          "1r2k3/P7/8/8/8/8/p7/1R2K3 w - - 0 1"}) {
+        Board board(fen);
+        for (const auto prices :
+             {material::Values{0, 100, 250, 375, 500, 900, 0},
+              material::Values{0, 100, 375, 500, 900, 1600, 0},
+              material::Values{0, 100, 375, 375, 900, 900, 0}}) {
+            for (Move move : board_test::pseudo_legal_moves(board)) {
+                if (!board.is_capture(move) && move.type() != MOVE_PROM)
+                    continue;
+                const int exact = board_test::exchange_oracle(board, move, prices);
+                for (int threshold : {exact - 1, exact, exact + 1, 0})
+                    EXPECT_EQ(board.see_ge(move, threshold, prices), exact >= threshold)
+                        << move.str();
+            }
         }
     }
 }

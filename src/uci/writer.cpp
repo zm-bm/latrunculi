@@ -19,7 +19,8 @@ std::string format_score(Score score) {
         int mate_in_n = (mate_distance + 1) / 2;
         return "mate " + std::to_string(mate_in_n * (score > 0 ? 1 : -1));
     }
-    return "cp " + std::to_string(score);
+    // Stockfish 12's internal scale uses 208 units per nominal endgame pawn.
+    return "cp " + std::to_string(score * 100 / 208);
 }
 
 std::string format_nps(NodeCount nodes, Milliseconds time) {

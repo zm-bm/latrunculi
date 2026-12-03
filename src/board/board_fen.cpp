@@ -181,9 +181,6 @@ void Board::load_fen(std::string_view fen) {
 
     // Commit only after every field has been validated.
     piece_bb = {};
-    for (auto& counts : piece_counts)
-        std::fill_n(counts, N_PIECETYPES, 0);
-    cached_base_terms = {};
     std::fill_n(squares, N_SQUARES, NO_PIECE);
     king_square.fill(INVALID);
     ply_states.resize(1);
@@ -208,6 +205,7 @@ void Board::load_fen(std::string_view fen) {
     refresh_tactical_cache();
     refresh_legal_enpassant_target();
     state.zkey = recompute_key();
+    state.neural = eval::refresh(*this);
 }
 
 std::string Board::to_fen() const {

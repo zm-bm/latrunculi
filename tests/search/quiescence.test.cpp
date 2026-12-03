@@ -1,5 +1,7 @@
 #include <array>
 #include <optional>
+#include <string>
+#include <utility>
 
 #include <gtest/gtest.h>
 
@@ -7,6 +9,7 @@
 #include "core/constants.hpp"
 #include "eval/evaluation.hpp"
 #include "movegen/moves.hpp"
+#include "search/parameters.hpp"
 #include "search/thread_pool.hpp"
 #include "search/tt.hpp"
 #include "search/worker.hpp"
@@ -210,49 +213,6 @@ TEST_F(QuiescenceTest, PvSearchRebuildsContinuationWithRetainedTt) {
     EXPECT_EQ(warm_pv.front(), capture);
 }
 
-TEST_F(QuiescenceTest, SettlesTacticalPositionWithoutSearchState) {
-    constexpr auto tactical = "k7/8/8/8/8/8/4r3/K2Q4 w - - 0 1";
-    Board first{tactical};
-    Board intervening{board_test::fen::one_legal_evasion};
-    Board second{tactical};
-
-    tt.store(first.tt_key(), NULL_MOVE, -scores::mate, 0, TTBound::Exact, 0);
-    ASSERT_TRUE(pool.settle(first));
-    tt.clear();
-    ASSERT_TRUE(pool.settle(intervening));
-    ASSERT_TRUE(pool.settle(second));
-
-    EXPECT_EQ(first.to_fen(), second.to_fen());
-    EXPECT_EQ(first.to_fen(), "k7/8/8/8/8/8/4Q3/K7 b - - 0 1");
-}
-
-TEST_F(QuiescenceTest, SettlingHandlesCheckEvasion) {
-    Board checked{board_test::fen::one_legal_evasion};
-    ASSERT_TRUE(checked.is_check());
-
-    ASSERT_TRUE(pool.settle(checked));
-
-    EXPECT_FALSE(checked.is_check());
-    EXPECT_EQ(checked.to_fen(), "1k6/8/2K5/8/8/8/R7/8 w - - 1 2");
-}
-
-TEST_F(QuiescenceTest, SettlingKeepsQuietPositionAndRejectsTerminalPositions) {
-    Board quiet{board_test::fen::start};
-    const std::string original = quiet.to_fen();
-    ASSERT_TRUE(pool.settle(quiet));
-    EXPECT_EQ(quiet.to_fen(), original);
-
-    Board mate{"7k/6Q1/6K1/8/8/8/8/8 b - - 0 1"};
-    const std::string checkmate = mate.to_fen();
-    EXPECT_FALSE(pool.settle(mate));
-    EXPECT_EQ(mate.to_fen(), checkmate);
-
-    Board stalemate{"7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"};
-    const std::string drawn = stalemate.to_fen();
-    EXPECT_FALSE(pool.settle(stalemate));
-    EXPECT_EQ(stalemate.to_fen(), drawn);
-}
-
 TEST_F(QuiescenceTest, UsesEligibleTtCutoffs) {
     struct Case {
         const char* name;
@@ -383,7 +343,7 @@ TEST_F(QuiescenceTest, PvNodePropagatesToChildTtPolicy) {
 TEST_F(QuiescenceTest, CaptureGainPruningReturnsUpperEstimateWithoutPv) {
     load(Board{"1n2k1nr/8/8/3p4/4P3/8/8/RN2K1N1 w - - 0 1"});
     const Score stand_pat = eval::evaluate(position());
-    const Score estimate = stand_pat + eval::pawn.eg + 300;
+    const Score estimate = stand_pat + 171 + default_parameters.qcapture_margin;
 
     PV pv;
     EXPECT_EQ(pv_search(estimate + 1, estimate + 2, pv), estimate);
@@ -395,13 +355,69 @@ TEST_F(QuiescenceTest, CaptureGainPruningReturnsUpperEstimateWithoutPv) {
     EXPECT_EQ(stored->score_at_ply(ply()), estimate);
 }
 
-TEST_F(QuiescenceTest, CaptureGainUsesEvaluationUnitsForMinorVictim) {
-    load(Board{"1n2k1nr/8/8/3n4/4P3/8/8/RN2K1N1 w - - 0 1"});
-    const Score alpha = eval::evaluate(position()) + 700;
-    // A SEE knight price plus the margin would incorrectly discard this capture.
-    search(alpha, alpha + 1);
-    EXPECT_GT(worker.node_count(), 1U);
+TEST_F(QuiescenceTest, CaptureGainScalesSharedPricesAtPruningBoundary) {
+    // Integer-scaled capture gains for pawn, knight, bishop, rook, and queen.
+    for (const auto [symbol, gain] :
+         {std::pair{'p', 171}, {'n', 617}, {'b', 660}, {'r', 1124}, {'q', 2119}}) {
+        SCOPED_TRACE(symbol);
+        const Board board{std::string("1n2k1nr/8/8/3") + symbol + "4/4P3/8/8/RN2K1N1 w - - 0 1"};
+        const Score estimate = eval::evaluate(board) + gain + default_parameters.qcapture_margin;
+        load(board);
+        EXPECT_EQ(search(estimate + 1, estimate + 2), estimate);
+        EXPECT_EQ(worker.node_count(), 1U);
+        load(board);
+        search(estimate, estimate + 1);
+        EXPECT_GT(worker.node_count(), 1U);
+    }
 }
+
+TEST_F(QuiescenceTest, CapturePruningRequiresQueenOrMultipleNonPawnPieces) {
+    struct Case {
+        const char* white;
+        const char* black;
+        bool prunes;
+    };
+    for (const auto& [white, black, prunes] : std::array{
+             Case{"4K3", "1n2k1n1", false},
+             Case{"1N2K3", "1n2k1n1", false},
+             Case{"R3K3", "1n2k1n1", false},
+             Case{"4KQ2", "1n2k1n1", true},
+             Case{"1N2K1N1", "1n2k1n1", true},
+             Case{"1N2K1N1", "4k3", false},
+             Case{"1N2K1N1", "1n2k3", false},
+             Case{"1N2K1N1", "4k2r", false},
+             Case{"1N2K1N1", "4k1q1", true}}) {
+        SCOPED_TRACE(std::string(white) + " / " + black);
+        load(Board{std::string(black) + "/8/8/3p4/4P3/8/8/" + white + " w - - 0 1"});
+        const Score alpha =
+            eval::evaluate(position()) + 171 + default_parameters.qcapture_margin + 1;
+        search(alpha, alpha + 1);
+        EXPECT_EQ(worker.node_count() == 1U, prunes);
+    }
+}
+
+TEST_F(QuiescenceTest, CapturePruningChecksOpponentsRemainingMaterial) {
+    for (const char victim : {'n', 'b', 'r', 'q'}) {
+        for (const auto [remaining, prunes] :
+             {std::pair{"4k3", false},
+              {"1n2k3", false},
+              {"4k2r", false},
+              {"1n2k1n1", true},
+              {"4k1q1", true}}) {
+            SCOPED_TRACE(std::string(remaining) + " / " + victim);
+            load(Board{std::string(remaining) + "/8/8/3" + victim + "4/4P3/8/8/1N2K1N1 w - - 0 1"});
+            const Move capture = find_move("e4d5");
+            ASSERT_FALSE(capture.is_null());
+            const Score alpha = eval::evaluate(position())
+                + material::piece_values[position().captured_piece_type(capture)] * 520 / 303
+                + default_parameters.qcapture_margin
+                + 1;
+            search(alpha, alpha + 1);
+            EXPECT_EQ(worker.node_count() == 1U, prunes);
+        }
+    }
+}
+
 
 TEST_F(QuiescenceTest, CaptureGainPreservesCheckingMateFarBelowAlpha) {
     load(Board{"rn3rk1/5ppp/8/8/8/3B4/8/RN2K1NQ w - - 0 1"});

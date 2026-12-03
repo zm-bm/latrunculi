@@ -1,1 +1,2 @@
-bin/* text eol=lf
+* text=auto eol=lf
+*.nnue binary

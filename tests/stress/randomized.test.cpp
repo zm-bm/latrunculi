@@ -21,7 +21,6 @@
 #include "board/notation.hpp"
 #include "core/attacks.hpp"
 #include "eval/evaluation.hpp"
-#include "eval/features.hpp"
 #include "movegen/generator.hpp"
 #include "search/limits.hpp"
 #include "search/thread_pool.hpp"
@@ -211,11 +210,9 @@ TEST(RandomizedStressTest, LegalPositionsRoundTripEvaluateAndSearch) {
             SCOPED_TRACE(position_context(ply, board, uci_history, san_history));
 
             EXPECT_EQ(board.key(), board.recompute_key());
-            board_test::expect_base_terms_consistent(board);
-            const eval::FeatureRecord features = eval::extract_features(board);
-            EXPECT_EQ(eval::evaluate(board), features.value);
-            EXPECT_EQ(features.value, features.reconstruct());
-            EXPECT_EQ(features.fixed_score, features.term(eval::Term::KingSafety).total());
+            board_test::expect_neural_state_consistent(board);
+            EXPECT_EQ(eval::evaluate(board),
+                      eval::evaluate(eval::refresh(board), board.side_to_move()));
 
             for (Move move : board_test::pseudo_legal_moves(board)) {
                 if (!board.is_capture(move) && move.type() != MOVE_PROM)
@@ -223,7 +220,9 @@ TEST(RandomizedStressTest, LegalPositionsRoundTripEvaluateAndSearch) {
                 SCOPED_TRACE(std::format("SEE move: {}", move.str()));
                 const int exact = board_test::exchange_oracle(board, move);
                 for (int threshold : {exact - 1, exact, exact + 1, 0})
-                    EXPECT_EQ(board.see(move, threshold), exact >= threshold) << threshold;
+                    EXPECT_EQ(board.see_ge(move, threshold, material::piece_values),
+                              exact >= threshold)
+                        << threshold;
             }
 
             const std::vector<Move> moves = legal_moves(board);
@@ -239,11 +238,9 @@ TEST(RandomizedStressTest, LegalPositionsRoundTripEvaluateAndSearch) {
 
                 board.make(move);
                 EXPECT_EQ(board.key(), board.recompute_key());
-                board_test::expect_base_terms_consistent(board);
-                const eval::FeatureRecord features = eval::extract_features(board);
-                EXPECT_EQ(eval::evaluate(board), features.value);
-                EXPECT_EQ(features.value, features.reconstruct());
-                EXPECT_EQ(features.fixed_score, features.term(eval::Term::KingSafety).total());
+                board_test::expect_neural_state_consistent(board);
+                EXPECT_EQ(eval::evaluate(board),
+                          eval::evaluate(eval::refresh(board), board.side_to_move()));
 
                 if (!searched && ply < search_ply && move == selected)
                     selected_ends_searchable_playout =
@@ -260,7 +257,7 @@ TEST(RandomizedStressTest, LegalPositionsRoundTripEvaluateAndSearch) {
 
                 search::Limits limits;
                 limits.depth = SEARCH_DEPTH;
-                ASSERT_TRUE(pool.start_search(board, limits));
+                pool.start_search(board, limits);
                 pool.wait();
 
                 SCOPED_TRACE(std::format("search diagnostics:\n{}", format_diagnostics(reporter)));

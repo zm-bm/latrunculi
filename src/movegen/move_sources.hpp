@@ -165,7 +165,7 @@ template <>
 class MoveSource<MovePolicy::Quiescence> {
     friend class Moves<MovePolicy::Quiescence>;
 
-    MoveSource(const Board& board, const search::History& history, Move tt_move = NULL_MOVE);
+    MoveSource(const Board& board, const search::History& history, Move tt_move);
 
     Move next_candidate();
 

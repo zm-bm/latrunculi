@@ -102,7 +102,7 @@ TEST_F(UciWriterTest, SearchProgressWritesScoreFormats) {
     };
 
     const ScoreCase cases[] = {
-        {.value = 50, .expected_score = "score cp 50"},
+        {.value = 50, .expected_score = "score cp 24"},
         {.value = scores::mate - 4, .expected_score = "score mate 2"},
         {.value = -(scores::mate - 4), .expected_score = "score mate -2"},
     };
@@ -137,7 +137,7 @@ TEST_F(UciWriterTest, SearchProgressSerializesLegalRootPv) {
     };
 
     EXPECT_EQ(write_search_info(line, board, 1234, Milliseconds{56}),
-              "info depth 2 score cp 20 nodes 1234 time 56 nps 22035 pv e2e4 e7e5\n");
+              "info depth 2 score cp 9 nodes 1234 time 56 nps 22035 pv e2e4 e7e5\n");
 }
 
 TEST_F(UciWriterTest, SearchProgressClearsUnusableRootPv) {

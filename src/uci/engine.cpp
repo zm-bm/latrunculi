@@ -11,7 +11,8 @@
 #include "board/board.hpp"
 #include "board/notation.hpp"
 #include "core/move.hpp"
-#include "eval/features.hpp"
+#include "eval/evaluation.hpp"
+#include "eval/network.hpp"
 #include "movegen/moves.hpp"
 #include "movegen/perft.hpp"
 #include "search/limits.hpp"
@@ -231,7 +232,13 @@ bool Engine::display_board() {
 }
 
 bool Engine::evaluate() {
-    writer.diagnostic_line(eval::format_evaluation(eval::extract_features(board)));
+    const auto raw = eval::raw(board.neural_state(), board.side_to_move());
+    writer.diagnostic_line(std::format(
+        "HalfKP {} backend {} raw {} static score {}",
+        eval::network_sha256,
+        eval::backend_name(),
+        raw,
+        eval::adapt(raw)));
     return true;
 }
 

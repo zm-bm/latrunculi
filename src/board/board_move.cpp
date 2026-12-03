@@ -97,6 +97,22 @@ void Board::make(Move move, TTKeyReadyCallback on_tt_key_ready) {
         default: break;
     }
 
+    eval::PieceChanges changes;
+    if (captured_piece_type != NO_PIECETYPE)
+        changes.remove(make_piece(opponent, captured_piece_type), captured_square);
+    if (piece_type == KING) {
+        changes.moved_king = mover;
+    } else {
+        changes.remove(make_piece(mover, piece_type), from);
+        changes.add(make_piece(mover, move_type == MOVE_PROM ? move.prom_piece() : piece_type), to);
+    }
+    if (move_type == MOVE_CASTLE) {
+        const auto& castling = move_geometry::castling(move_geometry::castle_side(from, to), mover);
+        changes.remove(make_piece(mover, ROOK), castling.rook_from);
+        changes.add(make_piece(mover, ROOK), castling.rook_to);
+    }
+    // Acquire the parent after push_ply_state(), which can reallocate history.
+    eval::update(*this, ply_states[ply_states.size() - 2].neural, state.neural, changes);
     turn = opponent;
     state.zkey ^= zob::hash_turn();
 
@@ -156,6 +172,7 @@ void Board::make_null(TTKeyReadyCallback on_tt_key_ready) {
     const Square previous_legal_enpassant_target = legal_enpassant_target();
 
     auto& state = push_ply_state(NULL_MOVE);
+    state.neural = ply_states[ply_states.size() - 2].neural;
 
     turn = ~turn;
     state.zkey ^= zob::hash_turn();

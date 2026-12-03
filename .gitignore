@@ -1,78 +1,36 @@
-# Ignore build artifacts and directories
-build/
-build-*/
-cmake-build-*/
-out/
-bin/
-!/bin/
-lib/
-logs/
-/tools/output/
-/tools/tuning/output/
-/tools/.venv/
-/bench/latrunculi
-/bot/
+# Build and tool output
+/build/
+/build-*/
+/cmake-build-*/
+/out/
+/.cache/
+
+# OpenBench executables (the build cache lives under build/)
+/openbench/latrunculi
+/openbench/Latrunculi-*
+
+# Python caches
 *.pyc
 __pycache__/
 
-# Local preset overrides
-CMakeUserPresets.json
+# Local configuration
+/CMakeUserPresets.json
+/bot/
+/.codex/
+/.vscode/
+/.idea/
+/*.iml
+*.user
 
-# Ignore CMake cache and output files
-.cache/
-CMakeFiles/
-CMakeCache.txt
-CTestTestfile.cmake
-cmake_install.cmake
-Makefile
-!bench/Makefile
-DartConfiguration.tcl
-
-# Ignore executables and libraries
-*.exe
-*.out
-*.app
-*.dylib
-*.so
-*.a
-*.lib
-*.dll
-
-# Ignore temporary files created by editors and IDEs
+# Temporary files and OS metadata
 *.swp
 *.swo
 *~
-*.user
 *.log
 *.tmp
 *.temp
 *.bak
 *.pid
-
-# Ignore directories created by IDEs
-/.vscode/
-/.idea/
-/*.iml
-
-# Ignore testing-related files
-/test_output.txt
-/test_results.xml
-
-# Ignore coverage analysis artifacts
-*.gcda
-*.gcno
-*.gcov
-
-# Ignore generated documentation
-/doc/
-/Doxyfile
-*.html
-*.pdf
-
-# Ignore other unwanted files
-/data/*.pgn
-*.DS_Store
-*.directory
+.DS_Store
+.directory
 Thumbs.db
-.llvm.clang-format
-.codex
