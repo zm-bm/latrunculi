@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.23)
-project(Latrunculi VERSION 1.2.0 LANGUAGES CXX)
+project(Latrunculi VERSION 2.0.0 LANGUAGES CXX)
 
 # Build options
 option(BUILD_TESTING "Build tests" OFF)
