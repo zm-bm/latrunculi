@@ -15,7 +15,6 @@ __pycache__/
 
 # Local configuration
 /CMakeUserPresets.json
-/bot/
 /.codex/
 /.vscode/
 /.idea/
