@@ -4,14 +4,16 @@ Latrunculi is a free and open-source UCI chess engine written in C++23. It uses
 bitboards, multithreaded principal variation search, and HalfKP NNUE evaluation
 with pretrained weights from Stockfish 12.
 
-Version 2.0.0 is estimated at
+Version 2.0.1 is estimated at
 [roughly 3,400 CCRL Blitz Elo](docs/releases/2.0.0.md#ccrl-blitz-estimate).
 
 ## Download and run
 
-Linux binaries and source archives are available on the
+Linux and Windows AVX2 binaries and source archives are available on the
 [releases page](https://github.com/zm-bm/latrunculi/releases).
 Add the downloaded executable as a UCI engine in your chess GUI.
+Search uses one thread by default. Configure `Threads` and `Hash` through your
+chess GUI.
 
 ## Build
 
@@ -32,6 +34,9 @@ The build produces `build/release/latrunculi` with the NNUE network embedded.
 
 ## Development
 
+Latrunculi includes code written by hand and with assistance from OpenAI Codex.
+I review, revise, and test all code.
+
 Build and run the C++ unit, integration, and randomized stress tests:
 
 ```bash
@@ -45,6 +50,20 @@ Additional presets in [CMakePresets.json](CMakePresets.json) include `profile`,
 
 - [Architecture](docs/architecture.md)
 - [Roadmap](docs/roadmap.md)
+
+## Acknowledgements
+
+- [Stockfish](https://github.com/official-stockfish/Stockfish), for the pretrained
+  Stockfish 12 NNUE network and evaluation reference implementation.
+- [Weiss](https://github.com/TerjeKir/weiss) and
+  [Ethereal](https://github.com/AndyGrant/Ethereal), for references during search
+  development.
+- [Pradyumna Kannan](https://pradu.us/old/Nov27_2008/Buzz/research/magic/Bitboards.pdf),
+  for the magic-bitboard constants.
+- [Chess Programming Wiki](https://chessprogramming.org/), for reference material
+  and move-generation test positions.
+- [OpenBench](https://github.com/AndyGrant/OpenBench), for parameter tuning and
+  strength testing.
 
 ## License
 
